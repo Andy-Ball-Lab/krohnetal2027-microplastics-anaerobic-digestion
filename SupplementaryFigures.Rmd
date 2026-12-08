@@ -1,0 +1,553 @@
+---
+title: "Supplementary Figures"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+---
+
+This notebook draws the Supplementary Figures of the manuscript from the files in
+`data/`. Supplementary Fig. 3, the overview of the sequencing and analysis
+pipeline, is a schematic drawn by hand and is not produced by code. Each figure
+is written to `Figures/` as PNG and, where the original was also a PDF, as PDF.
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE,
+                      fig.width = 9, dpi = 150)
+
+suppressMessages({
+  library(tidyverse); library(patchwork); library(phyloseq); library(ggtree)
+  library(ape); library(magick); library(ampvis2); library(vegan); library(png)
+  library(grid)
+  source("custom-functions/palette.R"); source("custom-functions/load_data.R")
+})
+stopifnot(identical(environmentName(environment(select)), "dplyr"))
+
+OUT <- "Figures"; W <- 17; DPI <- 400        # width (cm) and resolution of most figures
+dir.create(OUT, showWarnings = FALSE)
+
+L <- load_bmp()   # loaders are defined in custom-functions/load_data.R
+lab_tr <- c("Cellulose" = "Cellulose", "PS/TWAS" = "PS/TWAS control",
+            "PS/TWAS_PE0.1" = "0.1 % PE", "PS/TWAS_PE1.0" = "1.0 % PE", "PS/TWAS_PE10" = "10 % PE",
+            "PS/TWAS_PHA0.1" = "0.1 % PHA", "PS/TWAS_PHA1.0" = "1.0 % PHA", "PS/TWAS_PHA10" = "10 % PHA")
+lev <- c("Cellulose", "PS/TWAS control", "0.1 % PE", "1.0 % PE", "10 % PE",
+         "0.1 % PHA", "1.0 % PHA", "10 % PHA")
+```
+
+# Supplementary Fig. 1 – Kinetic model fits
+
+Cumulative net biogas of every reactor with its fitted first-order model,
+B(t) = B₀(1 − e^(−kt)), and first-order model with delay. The fitted parameters
+are those in `bmp_kinetic_fits.csv`; the curves are drawn from them.
+
+Data: `bmp_gas_log.csv`, `bmp_kinetic_fits.csv`.
+
+```{r sfig1}
+gas <- L$gas %>% filter(!is_blank, treatment != "Inoculum") %>%
+  mutate(tr = lab_tr[as.character(treatment)])
+kin <- L$kinetics %>% mutate(tr = lab_tr[as.character(treatment)])
+
+## fitted curves, drawn to each reactor's last logged day
+grid <- expand_grid(kin %>% select(run, channel, tr, FO_B0, FO_k, FOD_B0, FOD_k, FOD_lag,
+                                   truncated, last_day),
+                    days = seq(0, 31, by = 0.1)) %>%
+  filter(days <= last_day) %>%
+  mutate(`First-order` = FO_B0 * (1 - exp(-FO_k * days)),
+         `First-order with delay` = FOD_B0 * (1 - exp(-FOD_k * pmax(days - FOD_lag, 0)))) %>%
+  pivot_longer(c(`First-order`, `First-order with delay`), names_to = "model", values_to = "fit")
+gas$tr <- factor(gas$tr, lev); grid$tr <- factor(grid$tr, lev)
+
+pS1 <- ggplot() +
+  geom_line(data = gas, aes(days, yield_sludgeVS, group = interaction(run, channel)),
+            colour = "grey35", linewidth = 0.35) +
+  geom_line(data = grid, aes(days, fit, group = interaction(run, channel, model),
+                             colour = model, linetype = model), linewidth = 0.45, alpha = 0.9) +
+  facet_wrap(~ tr, ncol = 4, scales = "free_y") +
+  scale_colour_manual(values = c(`First-order` = "#1f77b4", `First-order with delay` = "#d62728")) +
+  scale_linetype_manual(values = c(`First-order` = "22", `First-order with delay` = "solid")) +
+  labs(x = "Time (d)", y = expression("Net biogas (mL g"^-1*" substrate VS)"),
+       colour = NULL, linetype = NULL,
+       title = "Cumulative net biogas per reactor with fitted kinetic models",
+       subtitle = "Grey, measured cumulative net biogas (one line per reactor; cellulose and control panels hold both campaigns). Fits drawn to each reactor's last logged day; 10 % PHA reactors were censored at day 3.5 and not fitted.") +
+  theme_bw(base_size = 8) +
+  theme(legend.position = "bottom", strip.background = element_rect(fill = "grey93"),
+        plot.subtitle = element_text(size = 6.5))
+ggsave(file.path(OUT, "SupplementaryFigure1.png"), pS1, width = W, height = 11, units = "cm", dpi = DPI)
+ggsave(file.path(OUT, "SupplementaryFigure1.pdf"), pS1, width = W, height = 11, units = "cm", device = cairo_pdf)
+```
+
+```{r sfig1-show, echo=FALSE, out.width="100%"}
+knitr::include_graphics("Figures/SupplementaryFigure1.png")
+```
+
+# Supplementary Fig. 2 – Methane and oxygen in the sampling bags
+
+Methane and oxygen fractions of every gas-bag reading. Readings marked by the
+operator as affected by air ingress are drawn as crosses and were excluded from
+the methane yields.
+
+Data: `bmp_bag_readings.csv`, `bmp_reactors.csv`.
+
+```{r sfig2}
+ch <- L$ch4_all %>%
+  left_join(L$bottles %>% select(run, channel, treatment), by = c("run", "channel")) %>%
+  mutate(tr = factor(lab_tr[as.character(treatment)] %||% "Inoculum blank", c("Inoculum blank", lev)),
+         status = if_else(operator_flag, "excluded (air ingress)", "retained"))
+ch$tr[is.na(ch$tr)] <- "Inoculum blank"
+
+run_lab <- as_labeller(c(PE = "PE campaign", PHA = "PHA campaign"))
+pA <- ggplot(ch, aes(day, CH4_pct, group = channel, colour = tr)) +
+  geom_line(alpha = 0.5, linewidth = 0.3) +
+  geom_point(aes(shape = status, fill = status), size = 1.6, stroke = 0.5) +
+  scale_shape_manual(values = c(retained = 21, `excluded (air ingress)` = 4)) +
+  scale_fill_manual(values = c(retained = "white", `excluded (air ingress)` = "black")) +
+  ## treatment legend above the reading-status legend
+  guides(colour = guide_legend(order = 1), shape = guide_legend(order = 2),
+         fill = guide_legend(order = 2)) +
+  facet_wrap(~ run, labeller = run_lab) +
+  labs(x = NULL, y = expression(CH[4]*" (% of bag gas)"), colour = NULL, shape = NULL, fill = NULL,
+       title = "(A) Methane fraction of each sampling bag") +
+  theme_bw(base_size = 8) +
+  theme(strip.background = element_rect(fill = "grey93"), legend.position = "right")
+pB <- ggplot(ch, aes(day, O2_pct, group = channel, colour = tr)) +
+  geom_line(alpha = 0.5, linewidth = 0.3) +
+  geom_point(aes(shape = status, fill = status), size = 1.6, stroke = 0.5, show.legend = FALSE) +
+  scale_shape_manual(values = c(retained = 21, `excluded (air ingress)` = 4)) +
+  scale_fill_manual(values = c(retained = "white", `excluded (air ingress)` = "black")) +
+  facet_wrap(~ run, labeller = run_lab) +
+  labs(x = "Time (d)", y = expression(O[2]*" (% of bag gas)"), colour = NULL,
+       title = "(B) Oxygen fraction of the same bags") +
+  theme_bw(base_size = 8) +
+  theme(strip.background = element_rect(fill = "grey93"), legend.position = "none")
+pS2 <- (pA / pB) + plot_layout(guides = "collect") &
+  theme(legend.text = element_text(size = 6.5), legend.key.size = unit(0.35, "cm"))
+ggsave(file.path(OUT, "SupplementaryFigure2.png"), pS2, width = W, height = 13, units = "cm", dpi = DPI)
+ggsave(file.path(OUT, "SupplementaryFigure2.pdf"), pS2, width = W, height = 13, units = "cm", device = cairo_pdf)
+```
+
+```{r sfig2-show, echo=FALSE, out.width="100%"}
+knitr::include_graphics("Figures/SupplementaryFigure2.png")
+```
+
+# Supplementary Fig. 4 – Rarefaction and alpha diversity
+
+**A, B** rarefaction curves of the BMP reactors and the full-scale digesters,
+assessed separately because the two sets were sequenced to different depths;
+the dashed line marks the shallowest sample of each set. **C** alpha diversity
+of the BMP reactors after rarefaction (indices from `alpha_diversity.csv`). The
+three panels are drawn separately and stacked into one image.
+
+Data: `otu_counts.csv`, `otu_taxonomy.csv`, `sample_metadata.csv`,
+`alpha_diversity.csv`.
+
+```{r sfig4-rarefaction}
+am   <- load_ampvis()   # defined in custom-functions/load_data.R (sourced in setup)
+sets <- list(`Full-scale` = amp_subset_samples(am, Type == "Digester"),
+             BMP          = amp_subset_samples(am, Type == "BMP"))
+set_colour <- c(`Full-scale` = "Digester", BMP = "treatment_group")
+set_counts <- map(sets, ~ as.matrix(.x$abund))
+
+step_fs <- 5000
+min_fs  <- min(colSums(set_counts[["Full-scale"]]))
+p_rare_fs <- amp_rarefaction_curve(sets[["Full-scale"]], stepsize = step_fs,
+                                   color_by = set_colour[["Full-scale"]]) +
+  geom_vline(xintercept = min_fs, linetype = 2, colour = "grey30") +
+  scale_x_continuous(labels = scales::label_comma()) +
+  labs(title = "Rarefaction curves - full-scale digesters",
+       subtitle = sprintf("dashed line = shallowest sample (%s reads)", scales::comma(min_fs)),
+       x = "Reads", y = "Reference features recruited", colour = NULL) +
+  theme_project(11)
+
+step_bmp <- 10000
+min_bmp  <- min(colSums(set_counts[["BMP"]]))
+p_rare_bmp <- amp_rarefaction_curve(sets[["BMP"]], stepsize = step_bmp,
+                                    color_by = set_colour[["BMP"]]) +
+  geom_vline(xintercept = min_bmp, linetype = 2, colour = "grey30") +
+  scale_x_continuous(labels = scales::label_comma()) +
+  labs(title = "Rarefaction curves - BMP reactors (PE + PHA)",
+       subtitle = sprintf("dashed line = shallowest sample (%s reads)", scales::comma(min_bmp)),
+       x = "Reads", y = "Reference features recruited", colour = NULL) +
+  theme_project(11)
+```
+
+```{r sfig4-alpha}
+## alpha diversity (rarefied; 25 iterations per sample), BMP reactors only
+alpha <- read_csv("data/alpha_diversity.csv", show_col_types = FALSE) %>%
+  mutate(Experiment = factor(Experiment, levels = c("PE", "PHA", "Full-scale")),
+         treatment_group = factor(treatment_group,
+           levels = c("Inoculum", "Inoculum+PS/TWAS", "Inoculum+PS/TWAS+PE",
+                      "Inoculum+PS/TWAS+PHA", "Inoculum+Cellulose", "Full-scale"))) %>%
+  arrange(Experiment, treatment_group, MP_dose, channel_no)
+
+bmp_long <- alpha %>% filter(Type == "BMP") %>%
+  pivot_longer(c(Observed, Shannon, InvSimpson, Pielou), names_to = "index") %>%
+  mutate(index = factor(index, levels = c("Observed", "Shannon", "InvSimpson", "Pielou")))
+
+## points are jittered sideways; the seed fixes their positions
+p_bmp <- ggplot(bmp_long, aes(treatment_group, value, colour = Experiment)) +
+  scale_colour_manual(values = pal_experiment) +
+  geom_boxplot(outlier.shape = NA, colour = "grey60", width = .6) +
+  geom_point(position = position_jitterdodge(jitter.width = .15, dodge.width = .5, seed = 1),
+             size = 2) +
+  facet_wrap(~ index, scales = "free_y") +
+  scale_x_discrete(labels = ~ str_replace_all(.x, "\\+", "\n+")) +
+  labs(x = NULL, y = NULL, colour = NULL,
+       title = "Rarefied alpha diversity, BMP reactors") +
+  theme_project(10) +
+  theme(legend.position = "top", axis.text.x = element_text(size = 7))
+```
+
+```{r sfig4}
+## each panel is saved at its own size, then the three are stacked and labelled
+tmp <- file.path(tempdir(), c("rarefaction_BMP.png", "rarefaction_fullscale.png", "alpha_BMP.png"))
+ggsave(tmp[1], p_rare_bmp, width = 9, height = 5, dpi = 300)
+ggsave(tmp[2], p_rare_fs,  width = 9, height = 5, dpi = 300)
+ggsave(tmp[3], p_bmp,      width = 10, height = 6, dpi = 300)
+
+imgs <- lapply(tmp, image_read)
+imgs <- lapply(seq_along(imgs), function(i) {
+  im <- image_scale(imgs[[i]], "2400x")
+  image_annotate(image_border(im, "white", "0x90"), c("(A)", "(B)", "(C)")[i],
+                 size = 70, gravity = "northwest", location = "+20+10", weight = 700)
+})
+S4 <- image_append(do.call(c, imgs), stack = TRUE)
+image_write(S4, file.path(OUT, "SupplementaryFigure4.png"), format = "png")
+```
+
+```{r sfig4-show, echo=FALSE, out.width="100%"}
+knitr::include_graphics("Figures/SupplementaryFigure4.png")
+```
+
+# Supplementary Fig. 5 – Phylogeny with the ILR phylofactors
+
+The maximum-likelihood tree of all OTUs with the twenty factors of the
+compositional (isometric log-ratio, ILR) phylofactor model of each dose series
+marked at the clade each factor splits off. Tips are coloured by phylum (the
+nine most tip-rich phyla; all others grey).
+
+Data: `otu_tree_edges.csv`, `otu_taxonomy.csv`, `phylofactor_ilr_factor_tips.csv`.
+
+```{r sfig5}
+pst <- load_phyloseq(tree = TRUE); tr <- phy_tree(pst); tx <- as.data.frame(tax_table(pst))
+tips <- read.csv("data/phylofactor_ilr_factor_tips.csv")
+phy <- tx$Phylum[match(tr$tip.label, rownames(tx))] %>% str_remove("^p__")
+top <- names(sort(table(phy), decreasing = TRUE))[1:9]
+tipdat <- tibble(label = tr$tip.label, phylum = if_else(phy %in% top, phy, "other"))
+
+mk_panel <- function(cid, ttl) {
+  ## Each factor is marked at the most recent common ancestor of its clade. A
+  ## factor recorded by its larger side (more than half of all tips) is marked at
+  ## its complement, the smaller side of the split.
+  f <- tips %>% filter(contrast_id == cid) %>% group_by(factor) %>%
+    summarise(node = { o <- if (n() > Ntip(tr) / 2) setdiff(tr$tip.label, OTU) else OTU
+                       if (length(o) == 1) which(tr$tip.label == o) else getMRCA(tr, o) },
+              n = n(), .groups = "drop")
+  flab <- setNames(paste0("F", f$factor), f$node)
+  p <- ggtree(tr, layout = "circular", size = 0.15, colour = "grey55") %<+% tipdat
+  p$data$flab <- unname(flab[as.character(p$data$node)]); p$data$isfac <- !is.na(p$data$flab)
+  p + geom_tippoint(aes(colour = phylum), size = 0.4) +
+    geom_point2(aes(subset = isfac), shape = 21, fill = "gold", colour = "black", size = 2.2, stroke = 0.4) +
+    geom_text2(aes(subset = isfac, label = flab), size = 1.9, hjust = -0.35, vjust = -0.3) +
+    scale_colour_manual(values = c(setNames(c("#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd",
+                                              "#8c564b", "#e377c2", "#bcbd22", "#17becf"), top),
+                                   other = "grey75")) +
+    labs(title = ttl, colour = "Phylum") +
+    theme(legend.position = "none", plot.title = element_text(size = 9, face = "bold"))
+}
+pE <- mk_panel("PE", "(A) PE dose series: twenty ILR factors")
+pP <- mk_panel("PHA", "(B) PHA dose series: twenty ILR factors")
+leg <- cowplot::get_legend(pE + theme(legend.position = "bottom", legend.text = element_text(size = 6.5),
+                                      legend.key.size = unit(0.3, "cm")) +
+                             guides(colour = guide_legend(nrow = 2, override.aes = list(size = 2))))
+pS5 <- (pE | pP) / patchwork::wrap_elements(leg) + plot_layout(heights = c(10, 1.2))
+ggsave(file.path(OUT, "SupplementaryFigure5.png"), pS5, width = W, height = 11.5, units = "cm", dpi = DPI)
+ggsave(file.path(OUT, "SupplementaryFigure5.pdf"), pS5, width = W, height = 11.5, units = "cm", device = cairo_pdf)
+```
+
+```{r sfig5-show, echo=FALSE, out.width="100%"}
+knitr::include_graphics("Figures/SupplementaryFigure5.png")
+```
+
+# Supplementary Fig. 6 – ANCOM-BC2 against phylofactorisation
+
+For each ILR factor, the phylofactor F statistic against the ANCOM-BC2 log fold
+change of the same clade at the 10 % dose relative to the control, coloured by
+whether ANCOM-BC2 supports the factor.
+
+Data: `ancombc2_vs_phylofactor.csv`.
+
+```{r sfig6}
+s6 <- read.csv("data/ancombc2_vs_phylofactor.csv") %>% filter(unit == "tip") %>%
+  mutate(syn = top_genus %in% c("Syntrophobacter", "Syntrophus", "Syntrophomonas",
+                                "Syntrophorhabdus", "Smithella"),
+         lab = paste0("F", factor),
+         verdict = factor(verdict, c("confirmed", "global test only", "not confirmed")))
+pS6 <- ggplot(s6, aes(phylofactor_F, lfc, colour = verdict)) +
+  geom_hline(yintercept = 0, colour = "grey60") +
+  geom_point(aes(size = n_units), alpha = 0.85) +
+  ggrepel::geom_text_repel(aes(label = lab), size = 2.2, max.overlaps = 30,
+                           show.legend = FALSE, seed = 1) +
+  facet_wrap(~ run, scales = "free",
+             labeller = as_labeller(c(PE = "PE dose series", PHA = "PHA dose series"))) +
+  scale_x_log10() +
+  scale_colour_manual(values = c(confirmed = "#2ca02c", `global test only` = "#ff7f0e",
+                                 `not confirmed` = "grey50"), na.translate = FALSE) +
+  guides(size = guide_legend(order = 1), colour = guide_legend(order = 2)) +
+  labs(x = "Phylofactor F statistic (ILR model, log scale)",
+       y = "ANCOM-BC2 log fold change, 10 % vs control",
+       colour = "ANCOM-BC2 verdict", size = "Tips in clade") +
+  theme_bw(base_size = 8) +
+  theme(strip.background = element_rect(fill = "grey93"), legend.position = "bottom",
+        legend.box = "vertical")
+ggsave(file.path(OUT, "SupplementaryFigure6.png"), pS6, width = W, height = 10, units = "cm", dpi = DPI)
+ggsave(file.path(OUT, "SupplementaryFigure6.pdf"), pS6, width = W, height = 10, units = "cm", device = cairo_pdf)
+```
+
+```{r sfig6-show, echo=FALSE, out.width="100%"}
+knitr::include_graphics("Figures/SupplementaryFigure6.png")
+```
+
+# Supplementary Fig. 7 – Fossil polymer composition by sample type
+
+Principal component analysis of the centred log-ratios of the seven fossil
+polymers measured by pyrolysis gas chromatography–mass spectrometry
+(Py-GC-MS). Values below detection are replaced multiplicatively against each
+polymer's detection limit before the log-ratios are taken. The PE-dosed BMP
+reactors are left out, since their PE is the added dose, and blanks are left
+out. Two permutational analyses of variance (PERMANOVA) are printed: between
+sample types, and between digesters with and without recuperative thickening
+(RT).
+
+Data: `polymer_pyGCMS.csv`, `polymer_pyGCMS_detection_limits.csv`.
+
+```{r sfig7}
+fossil <- c("PE", "PP", "PS", "PVC", "PMMA", "PET", "PC")
+polymer_gcms <- read_csv("data/polymer_pyGCMS.csv", show_col_types = FALSE)
+mdl <- read_csv("data/polymer_pyGCMS_detection_limits.csv",
+                col_types = cols(.default = col_character())) %>%
+  mutate(MDL_mg_g = as.numeric(MDL_mg_g))
+
+comp <- polymer_gcms %>%
+  filter(polymer %in% fossil, !matrix %in% c("Field blank", "Lab blank"),
+         !(set == "BMP" & run %in% "PE")) %>%
+  mutate(group = case_when(set == "Full-scale" ~ "Full-scale digestate",
+                           matrix == "Dewatered cake" ~ "Dewatered cake",
+                           set == "BMP" ~ "BMP digestate",
+                           TRUE ~ "Feed (PS, TWAS, PS/TWAS)"),
+         value = replace_na(value_mg_g, 0)) %>%
+  select(ID, sample_name, group, RT, polymer, value)
+
+X <- comp %>% pivot_wider(names_from = polymer, values_from = value) %>% arrange(ID)
+Xm <- as.matrix(X[, fossil]); rownames(Xm) <- X$ID
+dl <- mdl$MDL_mg_g[match(fossil, mdl$polymer)]
+Xz <- zCompositions::multRepl(Xm, label = 0, dl = dl, z.warning = 1)
+clr_p <- t(apply(log(as.matrix(Xz)), 1, function(v) v - mean(v)))
+rownames(clr_p) <- X$ID   # multRepl drops the row names
+
+pca_p <- prcomp(clr_p, center = TRUE, scale. = FALSE)
+ve    <- round(100 * pca_p$sdev^2 / sum(pca_p$sdev^2), 1)
+pts   <- X %>% select(ID, sample_name, group, RT) %>%
+  mutate(PC1 = pca_p$x[ID, 1], PC2 = pca_p$x[ID, 2])
+k     <- 0.8 * max(abs(pca_p$x[, 1:2])) / max(abs(pca_p$rotation[, 1:2]))
+arrow <- as_tibble(pca_p$rotation[, 1:2], rownames = "polymer") %>%
+  mutate(PC1 = PC1 * k, PC2 = PC2 * k)
+
+## descriptive tests: between sample types, and RT within full-scale digestate
+Dp  <- dist(clr_p)
+set.seed(1)
+pmv_grp <- adonis2(Dp ~ group, data = pts, permutations = 9999)
+fs_i    <- which(pts$group == "Full-scale digestate")
+pmv_rt  <- adonis2(dist(clr_p[fs_i, ]) ~ RT, data = pts[fs_i, ], permutations = 9999)
+pmv_grp; pmv_rt
+
+pS7 <- ggplot(pts, aes(PC1, PC2)) +
+  geom_hline(yintercept = 0, colour = col_grid, linewidth = 0.3) +
+  geom_vline(xintercept = 0, colour = col_grid, linewidth = 0.3) +
+  geom_segment(data = arrow, aes(x = 0, y = 0, xend = PC1, yend = PC2),
+               arrow = arrow(length = unit(4, "pt")), colour = col_muted, linewidth = 0.4) +
+  ggrepel::geom_text_repel(data = arrow, aes(x = PC1 * 1.08, y = PC2 * 1.08, label = polymer),
+                           size = 3, colour = col_axis, min.segment.length = Inf,
+                           box.padding = 0.15, seed = 1) +
+  geom_point(aes(colour = group, shape = if_else(is.na(RT), "n/a", RT)), size = 2.4,
+             stroke = 0.8) +
+  ## legend keys drawn with the shape each group uses; the RT legend is placed
+  ## above the sample-type legend
+  scale_colour_manual(values = pal_matrix, name = NULL,
+                      guide = guide_legend(order = 2, override.aes = list(
+                        shape = unname(c("BMP digestate" = 17, "Dewatered cake" = 17,
+                                         "Feed (PS, TWAS, PS/TWAS)" = 17,
+                                         "Full-scale digestate" = 16)[sort(names(pal_matrix))])))) +
+  scale_shape_manual(values = c(On = 16, Off = 1, "n/a" = 17), name = "RT",
+                     breaks = c("On", "Off"), guide = guide_legend(order = 1)) +
+  labs(x = sprintf("PC 1 (%.1f %%)", ve[1]), y = sprintf("PC 2 (%.1f %%)", ve[2])) +
+  theme_project(10)
+ggsave(file.path(OUT, "SupplementaryFigure7.png"), pS7, width = 17, height = 11, units = "cm", dpi = 600)
+ggsave(file.path(OUT, "SupplementaryFigure7.pdf"), pS7, width = 17, height = 11, units = "cm", device = cairo_pdf)
+```
+
+```{r sfig7-show, echo=FALSE, out.width="100%"}
+knitr::include_graphics("Figures/SupplementaryFigure7.png")
+```
+
+# Supplementary Fig. 8 – FTIR and SEM of PE before and after digestion
+
+**A** Fourier-transform infrared (FTIR) spectra of pristine PE and of PE
+recovered from a BMP reactor after 30 days of digestion; dashed lines mark the
+polyethylene backbone bands and the carbonyl position. **B, C** scanning
+electron micrographs (SEM) of the same two materials.
+
+Data: `ftir_PE_pristine.csv`, `ftir_PE_digested.csv` (wavenumber, %
+transmittance; no header), `sem_PE_pristine.png`, `sem_PE_digested.png`.
+
+```{r sfig8}
+rd <- function(f, lab) read.csv(f, header = FALSE, col.names = c("wn", "T")) %>% mutate(sample = lab)
+s <- bind_rows(rd("data/ftir_PE_pristine.csv", "Pristine PE"),
+               rd("data/ftir_PE_digested.csv", "PE after 30 days of digestion")) %>%
+  filter(wn >= 450, wn <= 4000, T > 0) %>%
+  mutate(sample = factor(sample, c("Pristine PE", "PE after 30 days of digestion")))
+bands  <- data.frame(wn = c(2915, 2848, 1715, 1470, 720))
+labs_b <- data.frame(x = c(2882, 1730, 1470, 720), hj = c(0.5, 1, 0.5, 0.5),
+                     lab = c("2915 / 2848", "1715 (C=O, absent)", "1470", "720"))
+p_ftir <- ggplot(s, aes(wn, T, colour = sample)) +
+  geom_vline(data = bands, aes(xintercept = wn), colour = "#c9c7c0", linewidth = 0.35, linetype = "22") +
+  geom_text(data = labs_b, aes(x = x, y = 101, label = lab, hjust = hj), inherit.aes = FALSE,
+            size = 2.4, colour = "#52514e", vjust = 0) +
+  geom_line(linewidth = 0.45) +
+  scale_x_reverse(breaks = seq(4000, 500, -500), expand = expansion(mult = 0.01)) +
+  scale_y_continuous(limits = c(NA, 106), breaks = seq(30, 100, 10)) +
+  scale_colour_manual(values = c("Pristine PE" = "#2a78d6", "PE after 30 days of digestion" = "#eb6834"),
+                      name = NULL) +
+  labs(x = expression(Wavenumber~(cm^-1)), y = "Transmittance (%)") +
+  theme_minimal(base_size = 9) +
+  theme(panel.grid.minor = element_blank(), panel.grid.major.x = element_blank(),
+        panel.grid.major.y = element_line(colour = "#efeee9"),
+        legend.position = c(0.6, 0.3), axis.text = element_text(colour = "#52514e"),
+        axis.title = element_text(colour = "#0b0b0b"))
+
+## SEM images (FEI Quanta 200 FEG-SEM, 15 kV, 2,000x, secondary electrons)
+sem <- function(f, title) {
+  img <- readPNG(f); h <- dim(img)[1]; w <- dim(img)[2]
+  ggplot() + annotation_raster(img, xmin = 0, xmax = w, ymin = 0, ymax = h, interpolate = TRUE) +
+    scale_x_continuous(limits = c(0, w), expand = c(0, 0)) +
+    scale_y_continuous(limits = c(0, h), expand = c(0, 0)) +
+    coord_fixed() + labs(title = title) + theme_void(base_size = 9) +
+    theme(plot.title = element_text(size = 9, hjust = 0, margin = margin(b = 3)))
+}
+pB <- sem("data/sem_PE_pristine.png", "Pristine PE")
+pC <- sem("data/sem_PE_digested.png", "PE after 30 days of digestion")
+pS8 <- p_ftir / (pB | pC) + plot_layout(heights = c(7, 7.7)) +
+  plot_annotation(tag_levels = "A") & theme(plot.tag = element_text(face = "bold", size = 11))
+ggsave(file.path(OUT, "SupplementaryFigure8.png"), pS8, width = 17, height = 16, units = "cm",
+       dpi = 300, bg = "white")
+ggsave(file.path(OUT, "SupplementaryFigure8.pdf"), pS8, width = 17, height = 16, units = "cm", bg = "white")
+```
+
+```{r sfig8-show, echo=FALSE, out.width="100%"}
+knitr::include_graphics("Figures/SupplementaryFigure8.png")
+```
+
+# Supplementary Fig. 9 – Full-scale RT contrast with and without a digester random intercept
+
+ANCOM-BC2 log fold changes between full-scale digesters with and without
+recuperative thickening (RT), for the genera called in either model: once with
+every sample treated as independent, and once with a random intercept per
+digester.
+
+Data: `ancombc2_fullscale_naive_vs_mixed.csv`.
+
+```{r sfig9}
+s9 <- read.csv("data/ancombc2_fullscale_naive_vs_mixed.csv") %>%
+  pivot_longer(-genus, names_to = c(".value", "model"), names_pattern = "(lfc|se|q)_(naive|mixed)") %>%
+  mutate(model = factor(if_else(model == "naive", "samples independent", "digester random intercept"),
+                        c("samples independent", "digester random intercept")),
+         sig = if_else(q < 0.05, "q < 0.05", "n.s."))
+pS9 <- ggplot(s9, aes(lfc, fct_rev(fct_inorder(genus)), colour = model, shape = sig)) +
+  geom_vline(xintercept = 0, colour = "grey60") +
+  geom_errorbarh(aes(xmin = lfc - 1.96*se, xmax = lfc + 1.96*se), height = 0.25,
+                 position = position_dodge(width = 0.6)) +
+  geom_point(size = 2.2, position = position_dodge(width = 0.6)) +
+  scale_shape_manual(values = c(`q < 0.05` = 16, n.s. = 1), na.translate = FALSE) +
+  scale_colour_manual(values = c(`samples independent` = "#d62728",
+                                 `digester random intercept` = "#1f77b4"), na.translate = FALSE) +
+  guides(colour = guide_legend(order = 1), shape = guide_legend(order = 2)) +
+  labs(x = "ANCOM-BC2 log fold change, RT on vs off (±1.96 SE)", y = NULL, colour = "Model", shape = NULL) +
+  theme_bw(base_size = 8) +
+  theme(legend.position = "bottom", axis.text.y = element_text(face = "italic"))
+ggsave(file.path(OUT, "SupplementaryFigure9.png"), pS9, width = W, height = 8, units = "cm", dpi = DPI)
+ggsave(file.path(OUT, "SupplementaryFigure9.pdf"), pS9, width = W, height = 8, units = "cm", device = cairo_pdf)
+```
+
+```{r sfig9-show, echo=FALSE, out.width="100%"}
+knitr::include_graphics("Figures/SupplementaryFigure9.png")
+```
+
+# Supplementary Fig. 10 – Power of the pairwise PERMANOVA
+
+Share of simulated data sets in which a dose displaced from its control by δ
+Aitchison units was detected, for four replicate designs. **A** by significance
+level; **B** by the effective dimensionality of the replicate scatter. Dotted
+lines mark the displacements estimated for the 1.0 % and 10 % PE doses. The
+simulation itself is not rerun here; its results are in
+`power_simulation_grid.csv`.
+
+Data: `power_simulation_grid.csv`, `power_scatter_model.csv`.
+
+```{r sfig10}
+g  <- read.csv("data/power_simulation_grid.csv")
+m  <- read.csv("data/power_scatter_model.csv"); pe <- m[m$run == "PE", ]
+g$design <- paste0(g$n_control, "/", g$n_dose)
+keep <- c("2/3", "3/3", "3/5", "5/5")
+lab  <- c("2/3" = "2 controls, 3 per dose (as run)", "3/3" = "3 controls, 3 per dose",
+          "3/5" = "3 controls, 5 per dose", "5/5" = "5 controls, 5 per dose")
+ramp <- c("2/3" = "#86b6ef", "3/3" = "#3987e5", "3/5" = "#1c5cab", "5/5" = "#0d366b")  # ordinal ramp
+shp  <- c("2/3" = 21, "3/3" = 24, "3/5" = 22, "5/5" = 23)
+g <- g[g$design %in% keep, ]; g$design <- factor(g$design, keep)
+
+long_a <- do.call(rbind, lapply(c(a01 = "0.01", a05 = "0.05", a10 = "0.10"), function(a) {
+  x <- g[g$D == 200, ]
+  data.frame(x[, c("design", "delta")], power = x[[paste0("power_a", sub("0\\.", "", a))]],
+             facet = paste0("α = ", a)) }))
+long_a$facet <- factor(long_a$facet, paste0("α = ", c("0.01", "0.05", "0.10")))
+long_b <- data.frame(g[, c("design", "delta")], power = g$power_a05,
+                     facet = factor(ifelse(g$D == 200, "D = 200 (primary)", paste0("D = ", g$D)),
+                                    c("D = 20", "D = 50", "D = 100", "D = 200 (primary)")))
+marks <- data.frame(x = c(pe$true_disp_1.0, pe$true_disp_10), lab = c("1.0 % PE", "10 % PE"))
+
+panel <- function(d, subtitle) {
+  first <- levels(d$facet)[1]
+  ggplot(d, aes(delta, power, colour = design, fill = design, shape = design)) +
+    geom_hline(yintercept = 0.8, linetype = "dashed", colour = "grey60", linewidth = 0.3) +
+    geom_vline(data = marks, aes(xintercept = x), linetype = "dotted", colour = "grey35", linewidth = 0.35) +
+    geom_text(data = transform(marks, facet = factor(first, levels(d$facet))), inherit.aes = FALSE,
+              aes(x = x, y = 1.07, label = lab), size = 2.1, colour = "grey25", vjust = 0) +
+    geom_line(linewidth = 0.55) + geom_point(size = 1.4, stroke = 0.3, colour = "white") +
+    facet_wrap(~ facet, nrow = 1) +
+    scale_colour_manual(values = ramp, labels = lab, name = NULL) +
+    scale_fill_manual(values = ramp, labels = lab, name = NULL) +
+    scale_shape_manual(values = shp, labels = lab, name = NULL) +
+    scale_x_continuous(breaks = seq(0, 16, 4), expand = expansion(mult = 0.03)) +
+    scale_y_continuous(breaks = seq(0, 1, 0.2), limits = c(0, 1.14), expand = expansion(mult = c(0.01, 0))) +
+    labs(subtitle = subtitle, x = "True displacement δ (Aitchison units)", y = "Power") +
+    theme_bw(base_size = 8) +
+    theme(panel.grid.minor = element_blank(), panel.grid.major = element_line(colour = "grey92", linewidth = 0.25),
+          strip.background = element_rect(fill = "grey95", colour = NA), strip.text = element_text(size = 7.5),
+          legend.position = "bottom", legend.key.width = unit(0.9, "cm"), plot.subtitle = element_text(size = 8))
+}
+pA <- panel(long_a, "Significance level, effective dimensionality D = 200")
+pB <- panel(long_b, "Effective dimensionality of replicate scatter, α = 0.05")
+pS10 <- (pA + plot_spacer() + plot_layout(widths = c(3, 1))) / pB +
+  plot_layout(guides = "collect") + plot_annotation(tag_levels = "A") &
+  theme(legend.position = "bottom", plot.tag = element_text(face = "bold", size = 10))
+ggsave(file.path(OUT, "SupplementaryFigure10.png"), pS10, width = 24, height = 13, units = "cm", dpi = 300)
+ggsave(file.path(OUT, "SupplementaryFigure10.pdf"), pS10, width = 24, height = 13, units = "cm", device = cairo_pdf)
+```
+
+```{r sfig10-show, echo=FALSE, out.width="100%"}
+knitr::include_graphics("Figures/SupplementaryFigure10.png")
+```
+
+# Session information
+
+```{r session}
+sessionInfo()
+```

@@ -1,0 +1,673 @@
+---
+title: "Figures 4 and 5"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+---
+
+This notebook draws Figures 4 and 5 of the manuscript, the phylofactorisation
+results for the polyethylene (PE) and polyhydroxyalkanoate (PHA) dose series.
+The phylofactor models were fitted beforehand; their factors and the OTUs in
+each factor's clade are read from `data/`. The notebook draws the figures and
+the summary statistics shown on them; it does not refit any model. Each figure
+is written to `Figures/` as PNG (600 dpi) and PDF.
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE,
+                      fig.width = 9, dpi = 150)
+
+suppressMessages({
+  source("custom-functions/palette.R"); source("custom-functions/tree_helpers.R")
+  source("custom-functions/load_data.R")
+  library(phyloseq); library(ggtree); library(ggtreeExtra); library(ggnewscale)
+  library(patchwork); library(ggrepel); library(cowplot); library(tidyverse)
+})
+stopifnot(identical(environmentName(environment(select)), "dplyr"))
+
+ps  <- load_phyloseq(tree = TRUE)   # loaders are defined in custom-functions/load_data.R
+sd  <- as(sample_data(ps), "data.frame")
+tr  <- phy_tree(ps); tax <- as(tax_table(ps), "matrix")
+m   <- as(otu_table(ps), "matrix"); if (!taxa_are_rows(ps)) m <- t(m)
+il  <- read.csv("data/phylofactor_ilr_factors.csv")        # ILR (compositional) model
+tpi <- read.csv("data/phylofactor_ilr_factor_tips.csv")
+dir.create("Figures", showWarnings = FALSE)
+```
+
+# Figure 4 – PE: syntrophic lineages
+
+Eight of the twenty factors of the compositional (isometric log-ratio, ILR)
+phylofactor model of the PE dose series are shown, chosen by functional guild;
+all twenty are listed in Supplementary Table 5. **A** the families holding the
+selected clades, with mean relative abundance across the PE campaign; **B**
+clade abundance across the dose series against the whole genus and the
+cellulose controls; **C** each factor's F statistic relative to the 95th
+percentile of its permutation null, with a binomial test of the number of
+factors above the null.
+
+Data: `otu_counts.csv`, `otu_taxonomy.csv`, `sample_metadata.csv`,
+`otu_tree_edges.csv`, `phylofactor_ilr_factors.csv`,
+`phylofactor_ilr_factor_tips.csv`.
+
+```{r fig4-setup}
+FIG_W <- 17.0
+theme_ms <- theme_project(10) +
+  theme(plot.title = element_text(face = "bold", size = 10),
+        plot.subtitle = element_text(size = 8.5),
+        axis.text = element_text(size = 8.5), axis.title = element_text(size = 9),
+        strip.text = element_text(size = 9, face = "bold"))
+```
+
+```{r fig4-select}
+## ---- the selected factors and the guild of each ------------------------------
+## Row 1: the syntrophic guild, split by substrate (propionate, benzoate / fatty
+## acids, butyrate / long-chain fatty acids). Row 2: lineages that rise with
+## dose, compared against the cellulose control (a degradable substrate without
+## polymer). Guild labels follow the documented physiology of each genus:
+## Syntrophobacter oxidises propionate; Syntrophus oxidises benzoate and fatty
+## acids, not propionate.
+SEL <- tribble(
+  ~factor, ~guild, ~row,
+  1,  "Propionate oxidisers",            1,
+  2,  "Benzoate / fatty-acid oxidisers", 1,
+  12, "Benzoate / fatty-acid oxidisers", 1,
+  6,  "Butyrate / LCFA oxidisers",       1,
+  14, "Butyrate / LCFA oxidisers",       1,
+  7,  "Steroid degraders",               2,
+  10, "Fermentative Chloroflexi",        2,
+  16, "Wall-less fermenters",            2)
+GUILD_LV <- c("Propionate oxidisers", "Benzoate / fatty-acid oxidisers",
+              "Butyrate / LCFA oxidisers", "Steroid degraders",
+              "Fermentative Chloroflexi", "Wall-less fermenters")
+
+## Colour denotes phylum throughout the figure; guild is shown by the facet
+## rows and the in-panel labels.
+
+## A MiDAS placeholder name (e.g. midas_g_824) is replaced by the first named
+## rank above it: Anaerolineae (class) for F10, Izemoplasmatales (order) for F16.
+nice_taxon <- function(otus) {
+  for (rk in c("Genus", "Family", "Order", "Class", "Phylum")) {
+    v <- unique(sub("^[a-z]__", "", tax[otus, rk]))
+    if (length(v) == 1 && !grepl("^midas_|_unresolved$", v)) return(v)
+  }
+  paste0(length(otus), "-tip clade")
+}
+
+sel <- il %>% filter(contrast_id == "PE", factor %in% SEL$factor) %>%
+  left_join(SEL, by = "factor") %>%
+  mutate(genus = vapply(factor, function(f)
+           nice_taxon(tpi$OTU[tpi$contrast_id == "PE" & tpi$factor == f]), character(1)),
+         ## the display label may be a higher rank, but the genus total is
+         ## summed over the actual genus of the clade
+         gtaxon = vapply(factor, function(f)
+           unique(sub("^g__", "", tax[tpi$OTU[tpi$contrast_id == "PE" &
+                                              tpi$factor == f], "Genus"]))[1], character(1)),
+         guild = factor(guild, levels = GUILD_LV))
+print(as.data.frame(sel[, c("factor","genus","guild","reads","p_bh")]), row.names = FALSE)
+```
+
+```{r fig4-panelA}
+## ---- panel A: the selected clades in phylogenetic context ---------------------
+## The tree is pruned to the six families that hold the selected factors. The
+## bar beside each tip is its mean relative abundance across the PE campaign.
+
+## the tips of each selected factor, used by every panel below
+ftips <- setNames(lapply(sel$factor,
+                  function(f) tpi$OTU[tpi$contrast_id == "PE" & tpi$factor == f]),
+                  sel$factor)
+
+FAMS <- c("Syntrophobacteraceae", "Syntrophaceae", "Syntrophomonadaceae",
+          "Rhodocyclaceae", "midas_f_813", "midas_f_16343")
+ctx  <- rownames(tax)[sub("^f__", "", tax[, "Family"]) %in% FAMS]
+tr_a <- ape::keep.tip(tr, ctx)
+
+phy_a <- lump_phylum(tax[tr_a$tip.label, "Phylum"],
+                     setdiff(names(pal_phylum), "other phyla"))
+names(phy_a) <- tr_a$tip.label
+st_a <- node_state(tr_a, phy_a)
+
+## mean share of each tip across the PE campaign
+kPE <- sd$Experiment == "PE"
+hm <- tibble(
+  label  = ctx,
+  pct    = 100 * rowMeans(sweep(m[ctx, kPE, drop = FALSE], 2,
+                                colSums(m[, kPE, drop = FALSE]), "/")),
+  bar_phylum = phy_a[ctx]) %>%
+  ## a log axis cannot show zero; a tip absent from the campaign keeps its row
+  mutate(pct = pmax(pct, 1e-4))
+
+selt <- data.frame(label = unlist(ftips, use.names = FALSE),
+                   fac   = rep(names(ftips), lengths(ftips)))
+## every tip of a clade is marked; only the most abundant carries the label
+lab_tip <- selt %>%
+  mutate(tot = rowSums(m[label, sd$Experiment == "PE", drop = FALSE])) %>%
+  group_by(fac) %>% slice_max(tot, n = 1) %>% ungroup()
+
+## ---- family bars -----------------------------------------------------------
+## All six families are monophyletic in this subtree. Each bar is labelled with
+## the family name, or with the first named higher rank where the family is a
+## MiDAS placeholder.
+fam_label <- function(otus) {
+  f <- unique(sub("^f__", "", tax[otus, "Family"]))
+  if (length(f) == 1 && !is.na(f) && !grepl("^midas_", f)) return(f)
+  for (rk in c("Order", "Class", "Phylum")) {
+    v <- unique(sub("^[a-z]__", "", tax[otus, rk]))
+    if (length(v) == 1 && !is.na(v) && !grepl("^midas_", v)) return(v)
+  }
+  paste0(length(otus), "-tip family")
+}
+fam_df <- tibble(label = tr_a$tip.label,
+                 fam   = sub("^f__", "", tax[tr_a$tip.label, "Family"])) %>%
+  left_join(ggtree(tr_a, branch.length = "none")$data %>%
+              filter(isTip) %>% dplyr::select(label, y), by = "label") %>%
+  group_by(fam) %>%
+  summarise(t1 = label[which.min(y)], t2 = label[which.max(y)],
+            lab = fam_label(label), .groups = "drop")
+
+node_ann <- data.frame(label  = tr_a$tip.label,
+                       marked = tr_a$tip.label %in% selt$label,
+                       flab   = lab_tip$fac[match(tr_a$tip.label, lab_tip$label)])
+node_ann$stagger <- NA_integer_
+lb <- which(!is.na(node_ann$flab))
+node_ann$stagger[lb] <- rep_len(c(1L, 2L), length(lb))
+
+## Factors spanning several tips get a clade bar; single-tip factors get a
+## repelled label.
+tip_xy <- ggtree(tr_a, branch.length = "none")$data %>% filter(isTip)
+
+## y position of the bar-axis title, just under the tick labels
+AX_TITLE_H <- -(1 + 7 / ape::Ntip(tr_a))
+
+fac_tips_here <- tibble(
+  label = unlist(ftips, use.names = FALSE),
+  fac   = rep(names(ftips), lengths(ftips))) %>%
+  filter(label %in% tr_a$tip.label) %>%
+  left_join(tip_xy %>% dplyr::select(label, x, y), by = "label")
+
+n_here <- fac_tips_here %>% count(fac, name = "ntip")
+
+## single-tip factors -> repelled point labels
+lab_df <- fac_tips_here %>%
+  inner_join(n_here %>% filter(ntip == 1), by = "fac") %>%
+  mutate(flab = fac)
+
+## multi-tip factors -> one bar spanning first to last tip, labelled once
+strip_df <- fac_tips_here %>%
+  inner_join(n_here %>% filter(ntip > 1), by = "fac") %>%
+  group_by(fac) %>%
+  summarise(t1 = label[which.min(y)], t2 = label[which.max(y)], .groups = "drop")
+
+A <- ggtree(tr_a, branch.length = "none", linewidth = 0.35) %<+%
+       data.frame(node = seq_along(st_a), phylum = st_a) %<+% node_ann +
+  aes(colour = phylum) +
+  ## the phylum legend is carried by panel C
+  scale_colour_manual(values = pal_phylum, na.value = "#D9D9D9", guide = "none") +
+  ggnewscale::new_scale_fill() +
+  ggtreeExtra::geom_fruit(
+    data = hm, geom = geom_col,
+    mapping = aes(y = label, x = pct, fill = bar_phylum),
+    pwidth = 0.42, offset = 0.14, width = 0.85,
+    axis.params = list(axis = "x", text.size = 2.1, text.angle = 0, line.size = 0.2,
+                       vjust = 1, hjust = 0.5,
+                       title = "Mean relative abundance (%)",
+                       title.size = 2.4,
+                       title.height = AX_TITLE_H),
+    grid.params = list(size = 0.15, colour = "#E6E6E6")) +
+  scale_fill_manual(values = pal_phylum, guide = "none") +
+  ggtree::geom_tippoint(aes(subset = isTip & !is.na(marked) & marked),
+                        colour = "#8C2D04", shape = 18, size = 1.8,
+                        show.legend = FALSE) +
+  ggrepel::geom_text_repel(
+    data = lab_df, inherit.aes = FALSE,
+    aes(x = x, y = y, label = paste0("F", flab)),
+    colour = "#8C2D04", size = 2.0,
+    direction = "y", hjust = 0, nudge_x = 0.35,
+    box.padding = 0.10, point.padding = 0.10,
+    segment.size = 0.2, segment.colour = "#8C2D04", min.segment.length = 0,
+    max.overlaps = Inf, seed = 1) +
+  ## clade bars for any factor spanning more than one tip in this subtree
+  (if (nrow(strip_df)) purrr::pmap(strip_df, function(fac, t1, t2)
+     ggtree::geom_strip(t1, t2, label = paste0("F", fac), barsize = 0.5,
+                        color = "#8C2D04", fontsize = 2.0, offset = 0.15,
+                        offset.text = 0.20, extend = 0.3)) else NULL) +
+  purrr::pmap(fam_df, function(fam, t1, t2, lab)
+    ggtree::geom_strip(t1, t2, label = lab, barsize = 0.6, color = "grey35",
+                       fontsize = 2.1, offset = 8.7, offset.text = 0.35,
+                       extend = 0.4, hjust = 0)) +
+  ggtree::hexpand(0.42) +
+  labs(title = sprintf("A   %s selected groups of close relatives that respond to PE dose",
+                       c("Five","Six","Seven","Eight","Nine","Ten")[nrow(SEL) - 4])) +
+  theme(legend.position = "none",
+        plot.title = element_text(face = "bold", size = 10)) +
+  ggtree::vexpand(0.05, direction = -1) +
+  theme(plot.margin = margin(2, 0, 2, 2))
+```
+
+```{r fig4-panelB}
+## ---- panel B: clade abundance across the dose series -------------------------
+LV  <- c("PSTWAS", "PE0.1", "PE1.0", "PE10")
+LAB <- c(PSTWAS = "0\n(PS/TWAS)", PE0.1 = "0.1", PE1.0 = "1.0", PE10 = "10")
+keep <- sd$Experiment == "PE"
+dep  <- colSums(m[, keep])
+
+## facet order follows the guild order in SEL
+gen_lv <- sel %>% arrange(row, match(guild, GUILD_LV), factor) %>%
+  pull(genus) %>% unique()
+
+## Short guild labels printed inside each panel; each is the documented
+## physiology of the genus in that facet:
+##   Syntrophobacter   propionate oxidation
+##   Syntrophus        benzoate and fatty acids, not propionate
+##   Syntrophomonas    butyrate and saturated long-chain fatty acids
+##   Sterolibacterium  cholesterol / steroid degradation (2,3-seco pathway)
+##   Anaerolineae      fermentative Chloroflexi of mesophilic sludge digesters
+##   Izemoplasmatales  free-living, cell-wall-less anaerobic fermenters
+##                     (Skennerton et al. 2016)
+SHORT <- c("Propionate oxidisers"            = "propionate oxidiser",
+           "Benzoate / fatty-acid oxidisers" = "benzoate oxidiser",
+           "Butyrate / LCFA oxidisers"       = "butyrate oxidiser",
+           "Steroid degraders"               = "steroid degrader",
+           "Fermentative Chloroflexi"        = "fermenter",
+           "Wall-less fermenters"            = "wall-less fermenter")
+guild_ann <- sel %>%
+  distinct(genus, guild) %>%
+  mutate(lab = SHORT[as.character(guild)],
+         genus = factor(genus, levels = gen_lv))
+
+sel$phylum <- vapply(sel$factor, function(f)
+  lump_phylum(unique(tax[tpi$OTU[tpi$contrast_id == "PE" & tpi$factor == f], "Phylum"])[1],
+              setdiff(names(pal_phylum), "other phyla")), character(1))
+
+share <- map_dfr(seq_len(nrow(sel)), function(i) {
+  tips <- ftips[[as.character(sel$factor[i])]]
+  tibble(factor = sel$factor[i], guild = sel$guild[i], genus = sel$genus[i],
+         phylum = sel$phylum[i],
+         sample = colnames(m)[keep],
+         treat  = as.character(sd$Treatment[keep]),
+         pct    = 100 * colSums(m[tips, keep, drop = FALSE]) / dep)
+}) %>% mutate(genus = factor(genus, levels = gen_lv))
+
+## cellulose control: a degradable substrate without polymer
+cellu <- share %>% filter(treat == "Cellu") %>%
+  group_by(genus, guild) %>%
+  summarise(lo = min(pct), hi = max(pct), mid = mean(pct), .groups = "drop")
+
+dosed <- share %>% filter(treat %in% LV) %>%
+  mutate(treat = factor(treat, levels = LV))
+means <- dosed %>% group_by(factor, genus, guild, phylum, treat) %>%
+  summarise(pct = mean(pct), .groups = "drop")
+
+## One shared log axis, so fold changes are comparable across genera. Where a
+## genus carries two factors, the lines are labelled with the factor number.
+lab_end <- means %>% group_by(factor, genus) %>% filter(treat == last(LV)) %>% ungroup()
+
+## ---- the whole genus, behind each clade ------------------------------------
+## A phylofactor clade is finer than a genus; the genus total is drawn in the
+## same panel to show how much of the genus each clade is.
+gsum <- rowsum(m[, keep], sub("^g__", "", tax[, "Genus"]))
+gtot <- sel %>% distinct(genus, gtaxon) %>%
+  mutate(genus = factor(genus, levels = gen_lv)) %>%
+  rowwise() %>%
+  reframe(genus = genus,
+          treat = as.character(sd$Treatment[keep]),
+          pct   = 100 * gsum[gtaxon, ] / dep) %>%
+  filter(treat %in% LV) %>%
+  mutate(treat = factor(treat, levels = LV)) %>%
+  group_by(genus, treat) %>% summarise(pct = mean(pct), .groups = "drop")
+gtot_end <- gtot %>% group_by(genus) %>% filter(treat == last(LV)) %>% ungroup()
+
+## cellulose mean of the genus total, drawn as its own dashed line
+gcellu <- sel %>% distinct(genus, gtaxon) %>%
+  mutate(genus = factor(genus, levels = gen_lv)) %>%
+  rowwise() %>%
+  reframe(genus = genus, treat = as.character(sd$Treatment[keep]),
+          pct = 100 * gsum[gtaxon, ] / dep) %>%
+  filter(treat == "Cellu") %>%
+  group_by(genus) %>% summarise(mid = mean(pct), .groups = "drop")
+
+## clade and genus end labels share one repel layer
+end_lab <- bind_rows(
+  lab_end  %>% transmute(genus, treat, pct, lab = paste0("F", factor), lab_col = phylum),
+  gtot_end %>% transmute(genus, treat, pct, lab = "genus", lab_col = "genus line"))
+
+.pos <- c(dosed$pct, gtot$pct); .pos <- .pos[.pos > 0]
+guild_ann$y <- 10^(log10(min(.pos)) + 0.06 * diff(log10(range(.pos))))
+
+B <- ggplot(dosed, aes(treat, pct, colour = phylum, group = factor)) +
+  geom_rect(data = cellu, inherit.aes = FALSE,
+            aes(xmin = -Inf, xmax = Inf, ymin = lo, ymax = hi),
+            fill = "#BDBDBD", alpha = 0.35) +
+  geom_hline(data = cellu, aes(yintercept = mid), inherit.aes = FALSE,
+             linetype = "22", colour = "#9E9E9E", linewidth = 0.35) +
+  geom_hline(data = gcellu, aes(yintercept = mid), inherit.aes = FALSE,
+             linetype = "22", colour = "grey25", linewidth = 0.35) +
+  ## genus total: dark grey, no points, drawn under the clade lines
+  geom_line(data = gtot, aes(treat, pct, group = genus), inherit.aes = FALSE,
+            colour = "grey25", linewidth = 0.5) +
+  geom_line(data = means, linewidth = 0.6) +
+  geom_point(size = 1.1, alpha = 0.75) +
+  ggrepel::geom_text_repel(data = end_lab, inherit.aes = FALSE,
+                           aes(treat, pct, label = lab, colour = lab_col),
+                           size = 2.5, direction = "y", hjust = 0, nudge_x = 0.30,
+                           segment.size = 0.2, min.segment.length = 0,
+                           show.legend = FALSE, seed = 1) +
+  geom_text(data = guild_ann, inherit.aes = FALSE,
+            aes(x = 0.78, y = y, label = lab),
+            hjust = 0, size = 2.4, colour = col_muted) +
+  facet_wrap(~ genus, nrow = 2) +
+  scale_colour_manual(values = pal_phylum, guide = "none") +
+  scale_x_discrete(labels = LAB, expand = expansion(add = c(0.30, 1.05))) +
+  scale_y_log10(labels = scales::label_number(drop0trailing = TRUE)) +
+  labs(x = "PE dose (% of wet substrate)", y = "Relative abundance (% of reads, log scale)",
+       title = "B   Clade abundance across the PE dose series, against the whole genus",
+       subtitle = "Coloured lines, clades; dark lines, genus; dashed, matching cellulose controls.") +
+  theme_ms + theme(legend.position = "none",
+                   strip.text = element_text(size = 7.5),
+                   panel.grid.major.x = element_blank())
+```
+
+```{r fig4-panelC}
+## ---- panel C: effect size of all twenty factors -------------------------------
+## Each factor's F statistic as a multiple of the 95th percentile of its
+## permutation null; a binomial test asks whether more factors exceed their null
+## than the 5 % expected by chance. Every factor is coloured by its phylum.
+fac_phylum <- tpi %>% filter(contrast_id == "PE") %>%
+  group_by(factor) %>%
+  summarise(phylum = lump_phylum(Phylum[1],
+                                 setdiff(names(pal_phylum), "other phyla")),
+            .groups = "drop")
+
+allf <- il %>% filter(contrast_id == "PE") %>%
+  left_join(fac_phylum, by = "factor") %>%
+  mutate(ratio = F_term / F_null_q95)
+nex <- sum(allf$ratio > 1)
+bp  <- binom.test(nex, nrow(allf), 0.05, alternative = "greater")$p.value
+
+C <- ggplot(allf, aes(reorder(factor(factor), -ratio), ratio)) +
+  geom_hline(yintercept = 1, colour = col_alert, linewidth = 0.4) +
+  geom_col(aes(fill = phylum), width = 0.7) +
+  scale_fill_manual(values = pal_phylum, na.value = "#D9D9D9", name = "Phylum",
+                    ## the legend covers the phyla of panels A and C
+                    breaks = intersect(names(pal_phylum),
+                                       union(allf$phylum, na.omit(st_a)))) +
+  guides(fill = guide_legend(nrow = 2, byrow = TRUE)) +
+  labs(x = "ILR factor (ranked)", y = expression(italic(F)~"/ null 95th percentile"),
+       title = "C   Effect size relative to the permutation null",
+       subtitle = sprintf("%d of %d factors exceed their own null (binomial p = %.1e)",
+                          nex, nrow(allf), bp)) +
+  theme_ms + theme(legend.position = "bottom",
+                   legend.text = element_text(size = 8),
+                   panel.grid.major.x = element_blank())
+```
+
+```{r fig4}
+R4 <- (A / B / C) + plot_layout(heights = c(1.1132, 1.15, 0.558))
+ggsave("Figures/Figure4.png", R4,
+       width = FIG_W, height = 20.74, units = "cm", dpi = 600)
+ggsave("Figures/Figure4.pdf", R4,
+       width = FIG_W, height = 20.74, units = "cm", device = cairo_pdf)
+```
+
+```{r fig4-show, echo=FALSE, out.width="100%"}
+knitr::include_graphics("Figures/Figure4.png")
+```
+
+# Figure 5 – PHA below the overload dose
+
+The three factors shown come from a count-model (negative binomial)
+phylofactorisation of the control, 0.1 % and 1.0 % PHA reactors; the 10 %
+reactors, which acidified, are drawn for context but were not fitted. All
+factors of this fit, and of the four-level fit that includes 10 %, are listed in
+Supplementary Table 5. **A** the families holding the selected clades, drawn at
+genus level; **B** clade abundance across the dose series against the cellulose
+controls; **C** each factor's likelihood-ratio statistic relative to the 95th
+percentile of its permutation null.
+
+Data: `otu_counts.csv`, `otu_taxonomy.csv`, `sample_metadata.csv`,
+`otu_tree_edges.csv`, `phylofactor_count_factors.csv`,
+`phylofactor_count_factor_tips.csv`.
+
+```{r fig5-select}
+CID <- "PHA"
+LV  <- c("PSTWAS", "PHA0.1", "PHA1.0", "PHA10")
+LAB <- c(PSTWAS = "0\n(PS/TWAS)", PHA0.1 = "0.1", PHA1.0 = "1.0", PHA10 = "10")
+DL  <- 1e-3          # detection floor, ~5 reads at the median depth of 558,463
+
+## Guild names used across the PHA phylofactor analyses, and their short forms
+GUILD_LV <- c("Acetoclastic methanogens", "Syntrophic aromatic degraders",
+              "Fermentative bacteria", "Lactic acid bacteria",
+              "Lactate-utilising acidogens", "Acid-tolerant fermenters",
+              "Nitrate reducers", "Microaerophilic bacteria")
+SHORT <- c("Acetoclastic methanogens"      = "acetoclastic methanogen",
+           "Syntrophic aromatic degraders" = "aromatic degrader",
+           "Fermentative bacteria"         = "fermenter",
+           "Lactic acid bacteria"          = "lactic acid bacteria",
+           "Lactate-utilising acidogens"   = "lactate utiliser",
+           "Acid-tolerant fermenters"      = "acid-tolerant fermenter",
+           "Nitrate reducers"              = "nitrate reducer",
+           "Microaerophilic bacteria"      = "microaerophile")
+
+## The three-level count-model fit (contrast "PHA_no10"): its top three factors.
+## Two of these lineages are absent from every control; a compositional model
+## replaces zeros before fitting and so cannot score an appearance from zero.
+nb  <- read.csv("data/phylofactor_count_factors.csv")
+tpn <- read.csv("data/phylofactor_count_factor_tips.csv")
+SEL2 <- tribble(
+  ~factor, ~guild,                ~row, ~label,
+  1, "Fermentative bacteria",      3, "Clostridium s. s. 7",
+  2, "Nitrate reducers",           3, "Azospira",
+  3, "Microaerophilic bacteria",   3, "Arcobacteraceae")
+sel2 <- nb %>% filter(contrast_id == "PHA_no10", factor %in% SEL2$factor) %>%
+  left_join(SEL2, by = "factor") %>%
+  mutate(genus = label, guild = factor(guild, levels = GUILD_LV))
+ftips2 <- setNames(lapply(sel2$factor, function(f)
+  tpn$OTU[tpn$contrast_id == "PHA_no10" & tpn$factor == f]), sel2$factor)
+ftipsA <- ftips2     # clades marked in panel A
+```
+
+```{r fig5-panelA}
+## ---- panel A: where the clades sit on the tree --------------------------------
+## The families are those of the selected clades.
+FAMS <- unique(sub("^f__", "", tax[unlist(ftipsA, use.names = FALSE), "Family"]))
+FAMS <- FAMS[!is.na(FAMS)]
+ctx  <- rownames(tax)[sub("^f__", "", tax[, "Family"]) %in% FAMS]
+
+## ---- collapse the subtree to genus ------------------------------------------
+## The most abundant tip of each genus represents it; bars are the genus total.
+gen_of  <- sub("^g__", "", tax[, "Genus"])
+kP      <- sd$Experiment == CID
+rep_tip <- tibble(tip = ctx, g = gen_of[ctx], r = rowSums(m[ctx, kP, drop = FALSE])) %>%
+  filter(!is.na(g)) %>% group_by(g) %>% slice_max(r, n = 1, with_ties = FALSE) %>% ungroup()
+tr_a <- ape::keep.tip(tr, rep_tip$tip)
+tr_a$tip.label <- rep_tip$g[match(tr_a$tip.label, rep_tip$tip)]
+
+phy_a <- lump_phylum(tax[rep_tip$tip[match(tr_a$tip.label, rep_tip$g)], "Phylum"],
+                     setdiff(names(pal_phylum), "other phyla"))
+names(phy_a) <- tr_a$tip.label
+st_a <- node_state(tr_a, phy_a)
+
+gsum <- rowsum(m[ctx, kP, drop = FALSE], gen_of[ctx])
+hm <- tibble(label = tr_a$tip.label,
+             pct = 100 * rowMeans(sweep(gsum[tr_a$tip.label, , drop = FALSE], 2,
+                                        colSums(m[, kP, drop = FALSE]), "/")),
+             bar_phylum = phy_a[tr_a$tip.label]) %>%
+  mutate(pct = pmax(pct, 1e-4))
+
+tip_xy <- ggtree(tr_a, branch.length = "none")$data %>% filter(isTip)
+## a factor is a clade of tips; at genus level it marks every genus it touches
+fac_here <- tibble(tip = unlist(ftipsA, use.names = FALSE),
+                   fac = rep(names(ftipsA), lengths(ftipsA))) %>%
+  mutate(label = gen_of[tip]) %>% filter(label %in% tr_a$tip.label) %>%
+  distinct(label, fac) %>%
+  left_join(tip_xy %>% dplyr::select(label, x, y), by = "label")
+n_gen <- fac_here %>% count(fac, name = "ngen")
+
+## every marked genus gets its own repelled label
+fnum <- function(f) as.integer(sub("\\*$", "", f))
+lab_df <- fac_here %>%
+  group_by(label, x, y) %>%
+  summarise(fac = paste0("F", paste(fac[order(fnum(fac))], collapse = ", F")), .groups = "drop")
+strip_df <- fac_here[0, ] %>% transmute(fac, t1 = label, t2 = label)
+
+node_ann <- data.frame(label  = tr_a$tip.label,
+                       marked = tr_a$tip.label %in% fac_here$label)
+## ---- family bars over the genus tree ----------------------------------------
+## Only families holding more than one genus, and monophyletic on this tree,
+## get a bar.
+fam_of <- setNames(sub("^f__", "", tax[rep_tip$tip, "Family"]), rep_tip$g)
+fam5 <- tibble(label = tr_a$tip.label, fam = fam_of[tr_a$tip.label]) %>%
+  filter(!is.na(fam)) %>%
+  left_join(tip_xy %>% dplyr::select(label, y), by = "label") %>%
+  group_by(fam) %>% filter(n() > 1) %>%
+  summarise(t1 = label[which.min(y)], t2 = label[which.max(y)], n = n(), .groups = "drop") %>%
+  filter(vapply(seq_len(n()), function(i)
+    ape::is.monophyletic(tr_a, names(fam_of)[fam_of == fam[i]]), logical(1)))
+AX_TITLE_H <- -(1 + 7 / ape::Ntip(tr_a))
+
+A <- ggtree(tr_a, branch.length = "none", linewidth = 0.3) %<+%
+       data.frame(node = seq_along(st_a), phylum = st_a) %<+% node_ann +
+  aes(colour = phylum) +
+  ## the phylum legend is carried by panel C
+  scale_colour_manual(values = pal_phylum, na.value = "#D9D9D9", guide = "none") +
+  ggnewscale::new_scale_fill() +
+  ggtreeExtra::geom_fruit(
+    data = hm, geom = geom_col,
+    mapping = aes(y = label, x = pct, fill = bar_phylum),
+    pwidth = 0.42, offset = 0.14, width = 0.85,
+    axis.params = list(axis = "x", text.size = 2.1, text.angle = 0, line.size = 0.2,
+                       vjust = 1, hjust = 0.5,
+                       title = "Mean relative abundance (%)",
+                       title.size = 2.4, title.height = AX_TITLE_H)) +
+  scale_fill_manual(values = pal_phylum, guide = "none") +
+  ggtree::geom_tippoint(aes(subset = isTip & !is.na(marked) & marked),
+                        colour = "#8C2D04", shape = 18, size = 1.5,
+                        show.legend = FALSE) +
+  ggrepel::geom_text_repel(
+    data = lab_df, inherit.aes = FALSE,
+    aes(x = x, y = y, label = fac),
+    colour = "#8C2D04", size = 2.2, direction = "y", hjust = 0, nudge_x = 0.35,
+    box.padding = 0.10, point.padding = 0.10, segment.size = 0.2,
+    segment.colour = "#8C2D04", min.segment.length = 0, max.overlaps = Inf, seed = 1) +
+  (if (nrow(strip_df)) purrr::pmap(strip_df, function(fac, t1, t2)
+     ggtree::geom_strip(t1, t2, label = paste0("F", fac), barsize = 0.5,
+                        color = "#8C2D04", fontsize = 2.0, offset = 0.15,
+                        offset.text = 0.20, extend = 0.3)) else NULL) +
+  purrr::pmap(fam5, function(fam, t1, t2, n)
+    ggtree::geom_strip(t1, t2, label = fam, barsize = 0.6, color = "grey35",
+                       fontsize = 2.1, offset = 9.2, offset.text = 0.35,
+                       extend = 0.4, hjust = 0)) +
+  ggtree::hexpand(0.30) +
+  labs(title = sprintf("A   %s groups of close relatives that respond to PHA below 10 %%, at genus level",
+                       c("One","Two","Three","Four","Five","Six","Seven","Eight","Nine","Ten")[nrow(SEL2)])) +
+  theme(legend.position = "none",
+        plot.title = element_text(face = "bold", size = 10)) +
+  ggtree::vexpand(0.05, direction = -1) +
+  theme(plot.margin = margin(2, 0, 2, 2))
+```
+
+```{r fig5-panelB}
+## ---- panel B: clade abundance across the dose series --------------------------
+keep <- sd$Experiment == CID
+dep  <- colSums(m[, keep])
+selB <- sel2 %>% transmute(factor, guild, row, genus, src = "no10", lab = paste0("F", factor),
+                           tips = ftips2[as.character(factor)]) %>%
+  mutate(guild = factor(as.character(guild), levels = GUILD_LV))
+gen_lv <- selB %>% arrange(row, match(guild, GUILD_LV), factor) %>% pull(genus) %>% unique()
+
+selB$phylum <- vapply(selB$tips, function(t)
+  lump_phylum(unique(tax[t, "Phylum"])[1], setdiff(names(pal_phylum), "other phyla")), character(1))
+
+share <- map_dfr(seq_len(nrow(selB)), function(i) {
+  tips <- selB$tips[[i]]
+  tibble(factor = selB$lab[i], guild = selB$guild[i], genus = selB$genus[i],
+         phylum = selB$phylum[i], treat = as.character(sd$Treatment[keep]),
+         pct = 100 * colSums(m[tips, keep, drop = FALSE]) / dep)
+}) %>%
+  ## values below detection are drawn at the detection floor DL, since a log
+  ## axis cannot show zero
+  mutate(pct = pmax(pct, DL), genus = factor(genus, levels = gen_lv))
+
+cellu <- share %>% filter(treat == "Cellu") %>% group_by(genus, guild) %>%
+  summarise(lo = min(pct), hi = max(pct), mid = mean(pct), .groups = "drop")
+dosed <- share %>% filter(treat %in% LV) %>% mutate(treat = factor(treat, levels = LV))
+means <- dosed %>% group_by(factor, genus, guild, phylum, treat) %>%
+  summarise(pct = mean(pct), .groups = "drop")
+lab_end <- means %>% group_by(factor, genus) %>% filter(treat == last(LV)) %>% ungroup()
+
+.pos <- dosed$pct[dosed$pct > 0]
+guild_ann <- selB %>% distinct(genus, guild) %>%
+  mutate(lab = SHORT[as.character(guild)], genus = factor(genus, levels = gen_lv),
+         y = 10^(log10(min(.pos)) + 0.06 * diff(log10(range(.pos)))))
+
+B <- ggplot(dosed, aes(treat, pct, colour = phylum, group = factor)) +
+  geom_rect(data = cellu, inherit.aes = FALSE,
+            aes(xmin = -Inf, xmax = Inf, ymin = lo, ymax = hi),
+            fill = "#BDBDBD", alpha = 0.35) +
+  geom_hline(data = cellu, aes(yintercept = mid), inherit.aes = FALSE,
+             linetype = "22", colour = "#636363", linewidth = 0.35) +
+  geom_line(data = means, linewidth = 0.6) +
+  geom_point(size = 1.1, alpha = 0.75) +
+  ggrepel::geom_text_repel(data = lab_end, aes(label = factor),
+                           size = 2.6, direction = "y", hjust = 0, nudge_x = 0.30,
+                           segment.size = 0.2, min.segment.length = 0,
+                           show.legend = FALSE, seed = 1) +
+  geom_text(data = guild_ann, inherit.aes = FALSE,
+            aes(x = 0.78, y = y, label = lab),
+            hjust = 0, size = 2.4, colour = col_muted) +
+  facet_wrap(~ genus, nrow = 1) +
+  scale_colour_manual(values = pal_phylum, guide = "none") +
+  scale_x_discrete(labels = LAB, expand = expansion(add = c(0.30, 1.05))) +
+  scale_y_log10(labels = scales::label_number(drop0trailing = TRUE)) +
+  labs(x = "PHA dose (% of wet substrate)", y = "Reads (%, log scale)",
+       title = "B   Clade abundance across the PHA dose series",
+       subtitle = "Grey band: range across the cellulose controls. Lines show treatment means; 10 % drawn, not fitted.") +
+  theme_ms + theme(legend.position = "none",
+                   strip.text = element_text(size = 7.5),
+                   panel.grid.major.x = element_blank())
+```
+
+```{r fig5-panelC}
+## ---- panel C: effect size of all factors of the three-level count-model fit ----
+## The likelihood-ratio statistic of the treatment term against the 95th
+## percentile of its permutation null.
+fac_phylum <- tpn %>% filter(contrast_id == "PHA_no10") %>% group_by(factor) %>%
+  summarise(phylum = lump_phylum(Phylum[1], setdiff(names(pal_phylum), "other phyla")),
+            .groups = "drop")
+allf <- nb %>% filter(contrast_id == "PHA_no10") %>% left_join(fac_phylum, by = "factor") %>%
+  mutate(ratio = LRT / F_null_q95)
+nex <- sum(allf$ratio > 1)
+bp  <- binom.test(nex, nrow(allf), 0.05, alternative = "greater")$p.value
+
+C <- ggplot(allf, aes(reorder(factor(factor), -ratio), ratio)) +
+  geom_hline(yintercept = 1, colour = col_alert, linewidth = 0.4) +
+  geom_col(aes(fill = phylum), width = 0.7) +
+  scale_fill_manual(values = pal_phylum, na.value = "#D9D9D9", name = "Phylum",
+                    ## the legend covers the phyla of panels A and C
+                    breaks = intersect(names(pal_phylum),
+                                       union(allf$phylum, na.omit(st_a)))) +
+  guides(fill = guide_legend(nrow = 2, byrow = TRUE)) +
+  labs(x = "Count-model factor (ranked)", y = "LRT / null 95th percentile",
+       title = "C   Effect size relative to the permutation null",
+       subtitle = sprintf("%d of %d factors exceed their own null (binomial p = %.2f)",
+                          nex, nrow(allf), bp)) +
+  theme_ms + theme(legend.position = "bottom", legend.text = element_text(size = 8),
+                   panel.grid.major.x = element_blank())
+```
+
+```{r fig5}
+R5 <- (A / B / C) + plot_layout(heights = c(0.80, 0.72, 0.60))
+ggsave("Figures/Figure5.png", R5,
+       width = FIG_W, height = 15.5, units = "cm", dpi = 600)
+ggsave("Figures/Figure5.pdf", R5,
+       width = FIG_W, height = 15.5, units = "cm", device = cairo_pdf)
+```
+
+```{r fig5-show, echo=FALSE, out.width="100%"}
+knitr::include_graphics("Figures/Figure5.png")
+```
+
+# Session information
+
+```{r session}
+sessionInfo()
+```

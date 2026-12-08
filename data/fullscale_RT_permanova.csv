@@ -1,0 +1,7 @@
+test,model,permutation,n_perm,n,R2,F,p
+"within digesters, RT volume (db-RDA, residual permutation)",dbrda(D ~ lRT + Condition(Digester + factor(week))),"residuals of the conditioned model, within digesters",9999,136,0.006565857,1.136218906,0.0085
+"within digesters, filtrate volume (db-RDA, residual permutation)",dbrda(D ~ lF + Condition(Digester + factor(week))),"residuals of the conditioned model, within digesters",9999,136,0.007281317,1.261435994,5.00E-04
+"within digesters, RT volume (PERMANOVA, rows permuted; conservative)","adonis2(D ~ Digester + factor(week) + lRT, by = 'terms'); lRT term",rows within digesters,9999,136,0.006565857,1.136218906,0.1513
+"between digesters (centroids, RT volume)","adonis2(Dc ~ lRT), one centroid per digester","complete enumeration, 8! = 40,320",40320,8,0.264399702,2.156603551,0.018005952
+digester identity (after week; permuted within weeks),"adonis2(D ~ factor(week) + Digester, by = 'terms'); Digester term",rows within weeks,9999,136,0.05940609,1.466816069,1.00E-04
+week (after digester; permuted within digesters),"adonis2(D ~ Digester + factor(week), by = 'terms'); week term",rows within digesters,9999,136,0.292593485,3.160730011,1.00E-04

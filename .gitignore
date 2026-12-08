@@ -1,0 +1,16 @@
+# knitted reports and their side files
+*.html
+*_files/
+*_cache/
+
+# R session files
+.Rhistory
+.RData
+.Rproj.user/
+
+# macOS metadata (AppleDouble files on non-Apple drives, Finder files)
+._*
+.DS_Store
+.Rproj.user
+.httr-oauth
+.quarto

@@ -1,0 +1,1027 @@
+---
+title: "Figures 1, 2, 3 and 6"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+---
+
+This notebook draws Figures 1, 2, 3 and 6 of the manuscript from the data in
+`data/`. It reads only processed data (see `data/README.md`); no sequence
+processing or model fitting is repeated, apart from the statistical tests that
+are drawn on the figures. Each figure is written to `Figures/` as PNG (600 dpi)
+and PDF at the size used in the manuscript.
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE,
+                      fig.width = 9, fig.height = 5.2, dpi = 150)
+library(tidyverse)
+library(patchwork)
+library(emmeans)
+
+source("custom-functions/palette.R")     # colour scheme and plot theme
+source("custom-functions/load_data.R")   # readers for the files in data/
+L <- load_bmp()                           # BMP assay tables
+dir.create("Figures", showWarnings = FALSE)
+
+FIG_W    <- 17.0   # cm, full text width
+FIG_H_R1 <- 11.1   # cm, Figure 1
+
+theme_ms <- theme_project(10) +
+  theme(panel.grid.major.y = element_blank(),
+        legend.position    = "none",
+        plot.title    = element_text(face = "bold", size = 10),
+        plot.subtitle = element_text(size = 8.5),
+        axis.text     = element_text(size = 9),
+        axis.title    = element_text(size = 9.5),
+        strip.text    = element_text(size = 9.5, face = "bold"))
+```
+
+# Figure 1 – Methane response and polymer recovered
+
+**Panel A** shows the difference in 30-day methane yield between each polymer
+dose and the PS/TWAS control of the same campaign, with Dunnett 95 % confidence
+intervals (many-to-one comparisons against the control, within each campaign).
+**Panel B** shows the polymer measured by pyrolysis GC-MS (Py-GC-MS) in the
+day-30 digestate as a percentage of the amount expected (added polymer plus the
+background measured in the control).
+
+Data: `bmp_endpoint.csv`, `polymer_pyGCMS.csv`.
+
+```{r fig1-data}
+# Theoretical methane by the Buswell equation, mL CH4 per g polymer at STP
+buswell <- function(n, a, b, MW) (n/2 + a/8 - b/4) * 22414 / MW
+THEO <- c(
+  PHA = 0.99 * buswell(4, 6, 2,  86.09) +   # 3-hydroxybutyrate
+        0.01 * buswell(5, 8, 2, 100.12),    # 3-hydroxyvalerate, 1 % HV
+  PE  = buswell(2, 4, 0, 28.05)             # theoretical ceiling; PE is not biodegradable
+)
+
+ep <- L$endpoint %>% filter(!is_blank)
+
+control <- ep %>%
+  filter(treatment == "PS/TWAS") %>%
+  group_by(run) %>%
+  summarise(c_ch4 = mean(CH4_yield_sludgeVS),
+            c_se  = sd(CH4_yield_sludgeVS) / sqrt(n()), .groups = "drop")
+
+r1 <- ep %>%
+  filter(dose_pct > 0) %>%
+  group_by(run, dose_pct) %>%
+  summarise(n = n(), censored = sum(truncated),
+            t_ch4 = mean(CH4_yield_sludgeVS),
+            t_se  = sd(CH4_yield_sludgeVS) / sqrt(n()),
+            VS    = mean(VS_sludge_g),
+            polymer_g = unique(polymer_g), .groups = "drop") %>%
+  left_join(control, by = "run") %>%
+  mutate(
+    theo_mL_g  = THEO[run],
+    # yield relative to control, SE propagated through both means
+    ratio      = 100 * t_ch4 / c_ch4,
+    ratio_se   = ratio * sqrt((t_se / t_ch4)^2 + (c_se / c_ch4)^2),
+    # methane attributable to the polymer, against its theoretical ceiling
+    extra_mL   = (t_ch4 - c_ch4) * VS,
+    extra_se   = sqrt(t_se^2 + c_se^2) * VS,
+    ceiling_mL = polymer_g * theo_mL_g,
+    pct_theo   = 100 * extra_mL / ceiling_mL,
+    pct_se     = 100 * extra_se / ceiling_mL,
+    # a dose can resolve a polymer contribution only if the polymer's maximum
+    # possible methane is large compared with the between-reactor uncertainty
+    resolvable = ceiling_mL > 5 * extra_se,
+    dose_chr   = c(`0.1` = "0.1", `1` = "1.0", `10` = "10")[as.character(dose_pct)],
+    dose_f     = factor(dose_chr, levels = c("10", "1.0", "0.1")),
+    run_f      = factor(if_else(run == "PE", "PE", "PHA"), levels = c("PE", "PHA")),
+    fill_col   = unname(pal_dose[paste0(run, "_", dose_chr)]),
+    lab_cens   = if_else(censored > 0, "*", "")
+  )
+
+# Dunnett many-to-one comparisons against the PS/TWAS control, within each
+# campaign. The 10 % PHA reactors stopped producing gas on day 3.5 (censored);
+# they are included, so their contrast compares 3.5 days of gas with 30 days.
+dunnett <- map_dfr(c("PE","PHA"), function(r) {
+  x <- ep %>% filter(run == r, treatment != "Cellulose") %>%
+       mutate(treatment = droplevels(fct_relevel(treatment, "PS/TWAS")))
+  f <- lm(CH4_yield_sludgeVS ~ treatment, data = x)
+  summary(contrast(emmeans(f, "treatment"), "trt.vs.ctrl", ref = 1),
+          infer = c(TRUE, TRUE)) %>%
+    as.data.frame() %>%
+    transmute(run = r,
+              dose_chr = str_extract(as.character(contrast), "(?<=_)(PE|PHA)[0-9.]+") %>%
+                         str_remove("^(PE|PHA)"),
+              d_est = estimate, d_lo = lower.CL, d_hi = upper.CL, p = p.value)
+})
+
+r1 <- r1 %>%
+  left_join(dunnett, by = c("run", "dose_chr")) %>%
+  mutate(
+    ratio_lo  = 100 * (c_ch4 + d_lo) / c_ch4,
+    ratio_hi  = 100 * (c_ch4 + d_hi) / c_ch4,
+    pct_lo    = 100 * d_lo * VS / ceiling_mL,
+    pct_hi    = 100 * d_hi * VS / ceiling_mL,
+    sig       = case_when(p < 0.001 ~ "***", p < 0.01 ~ "**",
+                          p < 0.05 ~ "*", TRUE ~ "ns"),
+    # panel A shows the quantity the Dunnett test compares: dose mean minus
+    # control mean, mL CH4 per g substrate VS
+    lab_A     = paste0(if_else(d_est < 0, "−", "+"), round(abs(d_est)), "  ", sig),
+    lab_B     = paste0(round(pct_theo), "%  ", sig),
+    # censored rows have no interval, so their label is anchored on the bar
+    xlab_A    = coalesce(pmax(d_hi, d_est), d_est),
+    xlab_B    = coalesce(pmax(pct_hi, pct_theo), pct_theo))
+
+r1 %>% select(run, dose_chr, n, censored, ratio, ratio_lo, ratio_hi, p, sig,
+              pct_theo, pct_lo, pct_hi, resolvable) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 1)))
+```
+
+```{r fig1}
+dose_lab <- c("0.1" = "0.1 %", "1.0" = "1.0 %", "10" = "10 %")
+
+# --- A: methane yield, dose minus control ------------------------------------
+pA <- ggplot(r1, aes(d_est, dose_f)) +
+  geom_vline(xintercept = 0, colour = "grey20", linewidth = 0.5) +
+  geom_col(aes(fill = I(fill_col), colour = I(if_else(censored > 0, "#111111", NA_character_)),
+               linetype = I(if_else(censored > 0, "22", "solid"))),
+           width = 0.62, linewidth = 0.4) +
+  geom_errorbar(aes(xmin = d_lo, xmax = d_hi),
+                height = 0.2, linewidth = 0.35, colour = col_axis) +
+  geom_text(aes(x = xlab_A + 8, label = lab_A),
+            hjust = 0, size = 3.1, fontface = "bold") +
+  facet_wrap(~ run_f, ncol = 1, scales = "free_y") +
+  scale_y_discrete(labels = dose_lab, expand = expansion(add = c(0.6, 0.85))) +
+  scale_x_continuous(limits = c(-140, 500), breaks = seq(-100, 400, 100), expand = c(0, 0)) +
+  labs(title = "Methane yield relative to control",
+       subtitle = "Dose minus control, mL CH₄ per g substrate VS",
+       x = NULL, y = "Polymer dose (% of wet substrate)") +
+  theme_ms
+
+# --- B: polymer recovered at day 30 (Py-GC-MS, one sample per dose) -----------
+gcms_tab <- read_csv("data/polymer_pyGCMS.csv", show_col_types = FALSE)
+
+recovery <- gcms_tab %>%
+  filter(polymer == run, !is.na(measured_pct_of_expected)) %>%
+  select(run, dose_pct, rec = measured_pct_of_expected)
+
+r1v2 <- r1 %>%
+  left_join(recovery, by = c("run", "dose_pct")) %>%
+  mutate(lab_rec = paste0(round(rec), "%"),
+         # a label that would run into the 100 % line moves just past it
+         x_rec   = if_else(rec + 5 < 100 & rec + 22 > 100, 103, rec + 5))
+stopifnot(!anyNA(r1v2$rec))
+
+pB2 <- ggplot(r1v2, aes(rec, dose_f)) +
+  geom_vline(xintercept = 100, colour = "grey20", linewidth = 0.5) +
+  geom_col(aes(fill = I(fill_col), colour = I(if_else(censored > 0, "#111111", NA_character_)),
+               linetype = I(if_else(censored > 0, "22", "solid"))),
+           width = 0.62, linewidth = 0.4) +
+  geom_text(aes(x = x_rec, label = lab_rec),
+            hjust = 0, size = 3.1, fontface = "bold") +
+  facet_wrap(~ run_f, ncol = 1, scales = "free_y") +
+  scale_y_discrete(labels = dose_lab, expand = expansion(add = c(0.6, 0.85))) +
+  scale_x_continuous(labels = scales::label_percent(scale = 1),
+                     limits = c(0, 140), breaks = seq(0, 125, 25), expand = c(0, 0)) +
+  labs(title = "Polymer recovered at day 30",
+       subtitle = "% of expected (Py-GC-MS, n = 1)",
+       x = NULL, y = NULL) +
+  theme_ms
+
+R1v2 <- (pA | pB2) +
+  plot_annotation(
+    tag_levels = "A",
+    theme = theme(plot.tag = element_text(face = "bold", size = 11),
+                  plot.tag.location = "plot"))
+
+ggsave("Figures/Figure1.png", R1v2,
+       width = FIG_W, height = FIG_H_R1, units = "cm", dpi = 600)
+ggsave("Figures/Figure1.pdf", R1v2,
+       width = FIG_W, height = FIG_H_R1, units = "cm", device = cairo_pdf)
+```
+
+```{r fig1-show, echo=FALSE, out.width="100%"}
+knitr::include_graphics("Figures/Figure1.png")
+```
+
+# Figure 2 – Process and community response
+
+**A** cumulative methane per g substrate volatile solids (VS), mean ± 1 SE;
+**B** hourly gas flow over the first week (5 h rolling mean); **C** final pH and
+extractable DNA at day 30, with one-way ANOVA of each on dose; **D** relative
+abundance of the six genera per campaign with the strongest dose response in an
+ANCOM-BC2 regression on log10 polymer concentration.
+
+Data: `bmp_gas_log.csv`, `alpha_diversity.csv` (sample sheet with pH and DNA),
+`otu_counts.csv`, `otu_taxonomy.csv`, `sample_metadata.csv`,
+`ancombc2_genus_dose_regression.csv`.
+
+```{r fig2-data}
+library(phyloseq)
+
+alp <- read_csv("data/alpha_diversity.csv", show_col_types = FALSE)
+
+dose_of <- function(x) case_when(str_detect(x, "0\\.1$") ~ "0.1 %",
+                                 str_detect(x, "1\\.0$") ~ "1.0 %",
+                                 str_detect(x, "10$")     ~ "10 %",
+                                 x == "PS/TWAS"           ~ "PS/TWAS", TRUE ~ NA_character_)
+dose_lv <- c("PS/TWAS", "0.1 %", "1.0 %", "10 %")
+
+# ---- cumulative methane, both campaigns ---------------------------------------
+gas <- L$gas %>%
+  filter(!is_blank, treatment != "Cellulose") %>%
+  mutate(dose = factor(dose_of(as.character(treatment)), levels = dose_lv))
+
+grid_days <- seq(0, 30, by = 0.25)
+ch4_grid <- gas %>%
+  group_by(run, channel, treatment, dose) %>%
+  group_modify(~ tibble(days = grid_days[grid_days <= max(.x$days)],
+                        y = approx(.x$days, .x$CH4_yield_sludgeVS,
+                                   xout = grid_days[grid_days <= max(.x$days)],
+                                   rule = 2)$y)) %>%
+  ungroup()
+grp_end <- gas %>% group_by(run, treatment, channel) %>%
+  summarise(last = max(days), .groups = "drop_last") %>%
+  summarise(t_end = min(last), .groups = "drop")
+ch4_mean <- ch4_grid %>%
+  left_join(grp_end, by = c("run", "treatment")) %>%
+  filter(days <= t_end) %>%
+  group_by(run, treatment, dose, days) %>%
+  summarise(mean = mean(y), se = sd(y) / sqrt(n()), .groups = "drop")
+
+# ---- hourly gas flow over the first week ---------------------------------------
+# Hourly bins, empty hours filled with zero, then a 5 h centred rolling mean.
+rate_hr <- L$gas %>%
+  filter(!is_blank, treatment != "Cellulose") %>%
+  mutate(hr = floor(hours)) %>%
+  filter(hr <= 150) %>%
+  group_by(run, channel, treatment, dose = factor(dose_of(as.character(treatment)),
+                                                  levels = dose_lv), hr) %>%
+  summarise(mL = sum(V_tip_mL), .groups = "drop") %>%
+  group_by(run, channel, treatment, dose) %>%
+  complete(hr = 0:150, fill = list(mL = 0)) %>%
+  arrange(hr, .by_group = TRUE) %>%
+  mutate(rate = zoo::rollmean(mL, k = 5, fill = NA, align = "center")) %>%
+  ungroup() %>%
+  filter(!is.na(rate)) %>%
+  group_by(run, treatment, hr) %>%
+  summarise(mean = mean(rate), se = sd(rate) / sqrt(n()), .groups = "drop")
+
+# ---- genus-level relative abundance -------------------------------------------
+ps  <- load_phyloseq()   # defined in custom-functions/load_data.R (sourced in setup)
+psr <- transform_sample_counts(ps, function(x) 100 * x / sum(x))
+gl  <- tax_glom(psr, "Genus", NArm = FALSE)
+tax <- as.data.frame(as(tax_table(gl), "matrix"), stringsAsFactors = FALSE) %>%
+  transmute(Genus  = str_remove(Genus, "^g__"),
+            Family = str_remove(Family, "^f__"),
+            Order  = str_remove(Order,  "^o__"),
+            Class  = str_remove(Class,  "^c__"),
+            Phylum = str_remove(Phylum, "^p__"))
+tg <- as.data.frame(t(as(otu_table(gl), "matrix")))
+colnames(tg) <- make.unique(tax$Genus)
+tg$SampleID <- rownames(tg)
+
+gen_all <- tg %>%
+  pivot_longer(-SampleID, names_to = "Genus", values_to = "pct") %>%
+  left_join(data.frame(sample_data(ps)) %>% select(SampleID, Experiment, Treatment),
+            by = "SampleID") %>%
+  filter(Experiment %in% c("PE", "PHA"), Treatment != "Inoc", Treatment != "Cellu") %>%
+  mutate(dose = factor(case_when(Treatment == "PSTWAS" ~ "PS/TWAS",
+                                 str_detect(Treatment, "0\\.1$") ~ "0.1 %",
+                                 str_detect(Treatment, "1\\.0$") ~ "1.0 %",
+                                 str_detect(Treatment, "10$")     ~ "10 %"), levels = dose_lv)) %>%
+  group_by(Genus, run = Experiment, dose) %>%
+  summarise(pct = mean(pct), .groups = "drop")
+
+# Genus selection: the six genera per campaign with the strongest dose response
+# in an ANCOM-BC2 regression on log10 polymer concentration (PE fitted on all
+# doses; PHA on control, 0.1 and 1.0 %, as the 10 % reactors soured), ranked by
+# q among genera above 0.01 % of reads in at least one group. The same twelve
+# genera are drawn for both campaigns. Placeholder genus names carry the
+# nearest named rank.
+reg <- read_csv("data/ancombc2_genus_dose_regression.csv", show_col_types = FALSE)
+top_gen <- reg %>%
+  mutate(max_pct = pmax(!!!syms(grep("^pct_", names(reg), value = TRUE)), na.rm = TRUE),
+         sel_run = if_else(model == "PE", "PE", "PHA")) %>%
+  filter(max_pct >= 0.01) %>%
+  group_by(sel_run) %>% arrange(q, p, .by_group = TRUE) %>% slice_head(n = 6) %>% ungroup() %>%
+  transmute(Genus = taxon, sel_run, slope, q_reg = q)
+stopifnot(nrow(top_gen) == 12, all(top_gen$Genus %in% gen_all$Genus))
+
+named_rank <- function(g, f, o, cl, ph) {
+  nxt <- case_when(!str_detect(f, "^midas_|unresolved") ~ f,
+                   !str_detect(o, "^midas_|unresolved") ~ o,
+                   !str_detect(cl, "^midas_|unresolved") ~ cl,
+                   TRUE ~ ph)
+  nxt <- str_replace_all(nxt, "_", " ") %>% str_replace("SAR324 cladeMarine group B", "SAR324 clade (Marine group B)")
+  if_else(str_detect(g, "^midas_g_"), paste0(str_replace_all(g, "_", " "), " (", nxt, ")"),
+          str_replace_all(g, "_", " "))
+}
+ABSENT_X <- 2e-5   # position of a genus absent from a group, labelled "0" on the axis
+# Row order: PE-selected genera on top; within each block, ordered by the span
+# between the lowest and highest group mean in the selecting campaign.
+span <- gen_all %>%
+  inner_join(top_gen, by = "Genus") %>%
+  filter(run == sel_run, !(run == "PHA" & dose == "10 %")) %>%
+  group_by(Genus, sel_run) %>%
+  summarise(span = log10(max(pmax(pct, ABSENT_X))) - log10(min(pmax(pct, ABSENT_X))), .groups = "drop")
+gen_plot <- gen_all %>%
+  inner_join(top_gen, by = "Genus") %>%
+  left_join(span %>% select(Genus, span), by = "Genus") %>%
+  left_join(tax %>% distinct(Genus, .keep_all = TRUE), by = "Genus") %>%
+  mutate(label = named_rank(Genus, Family, Order, Class, Phylum),
+         lab = fct_reorder(label, (sel_run == "PHA") * 100 - span, .desc = TRUE),
+         absent = pct == 0,
+         pct_draw = if_else(absent, ABSENT_X, pct))
+
+# ---- extractable DNA per litre of digestate -------------------------------------
+# Expressed per litre rather than per g VS, because at the 10 % doses the
+# undegraded polymer itself is weighed as volatile solids.
+dna <- alp %>%
+  filter(Experiment %in% c("PE", "PHA"), !Treatment %in% c("Inoc", "Cellu")) %>%
+  mutate(run  = Experiment,
+         dose = factor(case_when(Treatment == "PSTWAS" ~ "PS/TWAS",
+                                 str_detect(Treatment, "0\\.1$") ~ "0.1 %",
+                                 str_detect(Treatment, "1\\.0$") ~ "1.0 %",
+                                 str_detect(Treatment, "10$")     ~ "10 %"), levels = dose_lv),
+         treatment = factor(if_else(Treatment == "PSTWAS", "PS/TWAS",
+                                    paste0("PS/TWAS_", Treatment)),
+                            levels = names(pal_treatment)),
+         DNA_mg_L = DNA_g_L * 1000)
+
+dna_sum <- dna %>%
+  group_by(run, dose, treatment) %>%
+  summarise(n    = sum(!is.na(DNA_mg_L)),
+            mean = mean(DNA_mg_L, na.rm = TRUE),
+            se   = sd(DNA_mg_L, na.rm = TRUE) / sqrt(n), .groups = "drop")
+
+dna_anova <- map_dfr(set_names(c("PE", "PHA")), function(r) {
+  a <- anova(lm(DNA_mg_L ~ dose, data = dna %>% filter(run == r, !is.na(DNA_mg_L))))
+  tibble(run = r,
+         lab = sprintf("F(%d,%d) = %s, %s", a$Df[1], a$Df[2],
+                       formatC(a$`F value`[1], format = "f",
+                               digits = if (a$`F value`[1] >= 100) 0 else 2,
+                               big.mark = ","),
+                       if (a$`Pr(>F)`[1] < 0.001) "p < 0.001"
+                       else sprintf("p = %.2f", a$`Pr(>F)`[1])))
+})
+```
+
+```{r fig2}
+base9 <- theme_project(9) +
+  theme(plot.title = element_text(size = 9),
+        plot.margin = margin(l = 1, r = 2, t = 2, b = 2),
+        axis.title.y = element_text(margin = margin(r = 2)))
+
+# --- A: cumulative methane, group means ---------------------------------------
+pA <- ch4_mean %>%
+  ggplot(aes(days, mean, colour = treatment, fill = treatment)) +
+  geom_ribbon(aes(ymin = mean - se, ymax = mean + se), alpha = 0.18, colour = NA) +
+  geom_line(linewidth = 0.8) +
+  facet_wrap(~ run, nrow = 1) +
+  scale_colour_manual(values = pal_treatment, labels = lab_treatment, name = NULL,
+                      guide = guide_legend(nrow = 2,
+                                           override.aes = list(linewidth = 4))) +
+  scale_fill_manual(values = pal_treatment, guide = "none") +
+  labs(title = "Cumulative methane", x = "Days",
+       y = expression("mL CH"[4]*" / g VS")) +
+  base9
+
+# --- B: hourly gas flow, first week -------------------------------------------
+pRate <- rate_hr %>%
+  ggplot(aes(hr, mean, colour = treatment, fill = treatment)) +
+  geom_ribbon(aes(ymin = mean - se, ymax = mean + se), alpha = 0.18, colour = NA) +
+  geom_line(linewidth = 0.7) +
+  facet_wrap(~ run, nrow = 1) +
+  scale_colour_manual(values = pal_treatment, guide = "none") +
+  scale_fill_manual(values = pal_treatment, guide = "none") +
+  scale_x_continuous(breaks = seq(0, 144, 48)) +
+  labs(title = "Gas flow rate over the first week", x = "Hours", y = "mL / hour") +
+  base9
+
+# --- C (left): final pH, one point per reactor ---------------------------------
+ph <- alp %>%
+  filter(Experiment %in% c("PE", "PHA"), !Treatment %in% c("Inoc", "Cellu")) %>%
+  mutate(dose = factor(case_when(Treatment == "PSTWAS" ~ "PS/TWAS",
+                                 str_detect(Treatment, "0\\.1$") ~ "0.1 %",
+                                 str_detect(Treatment, "1\\.0$") ~ "1.0 %",
+                                 str_detect(Treatment, "10$")     ~ "10 %"), levels = dose_lv),
+         treatment = factor(if_else(Treatment == "PSTWAS", "PS/TWAS",
+                                    paste0("PS/TWAS_", Treatment)),
+                            levels = names(pal_treatment)))
+
+# one-way ANOVA of pH on dose, within each campaign
+ph_fit <- map(set_names(c("PE", "PHA")), function(r) {
+  x <- ph %>% filter(Experiment == r, !is.na(pH)) %>% mutate(dose = droplevels(dose))
+  list(data = x, fit = lm(pH ~ dose, data = x))
+})
+
+ph_anova <- imap_dfr(ph_fit, function(o, r) {
+  a <- anova(o$fit)
+  tibble(Experiment = r,
+         lab = sprintf("F(%d,%d) = %s, %s", a$Df[1], a$Df[2],
+                       formatC(a$`F value`[1],
+                               format = "f",
+                               digits = if (a$`F value`[1] >= 100) 0 else 2,
+                               big.mark = ","),
+                       if (a$`Pr(>F)`[1] < 0.001) "p < 0.001"
+                       else sprintf("p = %.2f", a$`Pr(>F)`[1])))
+})
+
+pB <- ggplot(ph, aes(dose, pH, colour = treatment)) +
+  geom_point(position = position_jitter(width = 0.13, height = 0, seed = 2),
+             size = 1.9, alpha = 0.8) +
+  stat_summary(fun.data = mean_se, geom = "errorbar", width = 0.28,
+               linewidth = 0.35, colour = "#1A1A1A") +
+  stat_summary(fun = mean, geom = "crossbar", width = 0.5,
+               linewidth = 0.35, colour = "#1A1A1A", fatten = 1) +
+  geom_text(data = ph_anova, aes(x = 0.55, y = 4.02, label = lab), inherit.aes = FALSE,
+            hjust = 0, vjust = 0, size = 2.2, colour = col_muted) +
+  facet_wrap(~ Experiment, nrow = 1) +
+  scale_colour_manual(values = pal_treatment, guide = "none") +
+  scale_x_discrete(labels = c("PS/TWAS" = "Ctrl", "0.1 %" = "0.1",
+                              "1.0 %" = "1.0", "10 %" = "10")) +
+  scale_y_continuous(limits = c(4.0, 8.9), breaks = seq(4.5, 8.5, 1)) +
+  labs(title = "Final pH", x = "Polymer dose (%)", y = "pH") +
+  base9
+
+# --- C (right): extractable DNA -------------------------------------------------
+pDNA <- dna_sum %>%
+  ggplot(aes(dose, mean, fill = treatment)) +
+  geom_col(width = 0.68) +
+  geom_errorbar(aes(ymin = mean - se, ymax = mean + se), width = 0.22,
+                linewidth = 0.35, colour = "#1A1A1A") +
+  geom_text(data = dna_anova, aes(x = 0.55, y = 40, label = lab), inherit.aes = FALSE,
+            hjust = 0, vjust = 1, size = 2.2, colour = col_muted) +
+  facet_wrap(~ run, nrow = 1) +
+  scale_fill_manual(values = pal_treatment, guide = "none") +
+  scale_x_discrete(labels = c("PS/TWAS" = "Ctrl", "0.1 %" = "0.1",
+                              "1.0 %" = "1.0", "10 %" = "10")) +
+  scale_y_continuous(limits = c(0, 42), breaks = seq(0, 30, 10), expand = c(0, 0)) +
+  labs(title = "Extractable DNA", x = "Polymer dose (%)", y = "mg DNA / L") +
+  base9
+
+# --- D: genus-level response ------------------------------------------------------
+pC <- gen_plot %>%
+  ggplot(aes(pct_draw, lab)) +
+  # dashed rule between the PE-selected block (top six) and the PHA-selected block
+  geom_hline(yintercept = 6.5, colour = "grey70", linewidth = 0.3, linetype = "22") +
+  geom_line(aes(group = lab), colour = "grey82", linewidth = 0.4) +
+  geom_point(aes(colour = interaction(run, dose), shape = absent), size = 1.9, alpha = 0.5,
+             show.legend = FALSE) +
+  scale_shape_manual(values = c(`FALSE` = 16, `TRUE` = 1)) +
+  facet_wrap(~ run, nrow = 1) +
+  scale_colour_manual(values = setNames(
+    c(pal_treatment[c("PS/TWAS","PS/TWAS_PE0.1","PS/TWAS_PE1.0","PS/TWAS_PE10")],
+      pal_treatment[c("PS/TWAS","PS/TWAS_PHA0.1","PS/TWAS_PHA1.0","PS/TWAS_PHA10")]),
+    c(paste0("PE.", dose_lv), paste0("PHA.", dose_lv)))) +
+  scale_x_log10(breaks = c(ABSENT_X, 0.0001, 0.001, 0.01, 0.1, 1, 10),
+                labels = c("0", "0.0001", "0.001", "0.01", "0.1", "1", "10"),
+                expand = expansion(mult = c(0.02, 0.06))) +
+  labs(title = "Genus abundance, the six most dose-responsive genera per campaign",
+       x = "% of reads (log scale)", y = NULL) +
+  base9 + theme(axis.text.y = element_text(face = "italic", size = 7),
+                plot.margin = margin(l = 1, r = 2, t = 2, b = 2))
+
+# Every panel is split PE | PHA; pH and DNA share one row
+scalars <- (pB | pDNA)
+
+R2 <- free(pA,      type = "panel") /
+      free(pRate,   type = "panel") /
+      free(scalars, type = "panel") /
+      pC +
+  plot_layout(heights = c(1.265, 1.265, 1.6, 1.2), guides = "collect") +
+  plot_annotation(
+    # pH and DNA share the row and the tag C; the genus panel is D
+    tag_levels = list(c("A", "B", "C", "", "D")),
+    theme = theme(plot.tag = element_text(face = "bold", size = 11),
+                  plot.tag.location = "plot")) &
+  theme(legend.position = "bottom", legend.direction = "horizontal",
+        legend.key.height = unit(12, "pt"), legend.key.width = unit(16, "pt"),
+        legend.text = element_text(size = 8),
+        legend.spacing.x = unit(3, "pt"))
+
+ggsave("Figures/Figure2.png", R2,
+       width = FIG_W, height = 19.75, units = "cm", dpi = 600)
+ggsave("Figures/Figure2.pdf", R2,
+       width = FIG_W, height = 19.75, units = "cm", device = cairo_pdf)
+```
+
+```{r fig2-show, echo=FALSE, out.width="100%"}
+knitr::include_graphics("Figures/Figure2.png")
+```
+
+# Figure 3 – Community structure of the BMP reactors
+
+**A** Shannon diversity of the rarefied counts, with one-way ANOVA on dose.
+**B** Aitchison distance between each dose centroid and its control centroid;
+the grey band is the central 95 % of that distance under permutation of
+treatment labels among reactors that did not collapse, and p is a pairwise
+permutation test (4,999 permutations) with the within-group scatter pooled over
+the campaign. **C** Principal component analysis (PCA) of centred log-ratios
+(CLR), fitted separately within each campaign, with a PERMANOVA of Aitchison
+distance on log10 dose (9,999 permutations).
+
+Data: `otu_counts.csv`, `otu_taxonomy.csv`, `sample_metadata.csv`,
+`alpha_diversity.csv`.
+
+```{r fig3-data}
+library(vegan)
+
+bmp <- prune_samples(sample_data(ps)$Experiment %in% c("PE", "PHA"), ps)
+bmp <- prune_taxa(taxa_sums(bmp) > 0, bmp)
+
+meta <- data.frame(sample_data(bmp))
+meta$SampleID <- rownames(meta)
+meta <- meta %>%
+  mutate(run  = Experiment,
+         dose = factor(case_when(Treatment == "PSTWAS" ~ "PS/TWAS",
+                                 str_detect(Treatment, "0\\.1$") ~ "0.1 %",
+                                 str_detect(Treatment, "1\\.0$") ~ "1.0 %",
+                                 str_detect(Treatment, "10$")     ~ "10 %"), levels = dose_lv),
+         treatment = factor(case_when(Treatment == "Inoc"   ~ "Inoculum",
+                                      Treatment == "Cellu"  ~ "Cellulose",
+                                      Treatment == "PSTWAS" ~ "PS/TWAS",
+                                      TRUE ~ paste0("PS/TWAS_", Treatment)),
+                            levels = names(pal_treatment)))
+
+# Compositional transform: count zeros are replaced multiplicatively (Bayesian,
+# CZM), the composition is CLR-transformed, and Euclidean distance on the CLR
+# values is the Aitchison distance used by the PCA and the PERMANOVA.
+cnt <- t(as(otu_table(bmp), "matrix"))[meta$SampleID, ]
+
+# OTUs present in at least 20 % of the samples; z.delete = FALSE stops
+# cmultRepl() from removing further OTUs on its own.
+keep    <- colSums(cnt > 0) >= ceiling(0.2 * nrow(cnt))
+prop <- zCompositions::cmultRepl(cnt[, keep], label = 0, method = "CZM",
+                                 output = "prop", z.delete = FALSE,
+                                 suppress.print = TRUE)
+clr  <- sweep(log(prop), 1, rowMeans(log(prop)), "-")
+
+# One ordination per campaign, each re-filtered and re-transformed on its own
+# dosed and control reactors; the third repeats the PHA campaign without the
+# three collapsed 10 % reactors.
+dosed <- meta %>% filter(!is.na(dose))
+ord_sets <- list(
+  PE  = dosed %>% filter(run == "PE") %>% pull(SampleID),
+  PHA = dosed %>% filter(run == "PHA") %>% pull(SampleID),
+  `PHA without 10 %` = dosed %>% filter(run == "PHA", dose != "10 %") %>% pull(SampleID))
+ord_run <- map(ord_sets, function(ids) {
+  cr  <- cnt[ids, ]
+  kr  <- colSums(cr > 0) >= ceiling(0.2 * length(ids))
+  pr  <- zCompositions::cmultRepl(cr[, kr], label = 0, method = "CZM",
+                                  output = "prop", z.delete = FALSE,
+                                  suppress.print = TRUE)
+  cl  <- sweep(log(pr), 1, rowMeans(log(pr)), "-")
+  pc  <- prcomp(cl, center = TRUE, scale. = FALSE)
+  v   <- round(100 * pc$sdev^2 / sum(pc$sdev^2), 1)
+  list(scores = tibble(SampleID = ids, Axis1 = pc$x[ids, 1], Axis2 = pc$x[ids, 2]),
+       var = v[1:2], n_feat = sum(kr))
+})
+
+ord <- map_dfr(ord_run, "scores", .id = "panel") %>% left_join(meta, by = "SampleID")
+
+fmt_p <- function(x) if (x < 0.001) "p < 0.001" else sprintf("p = %.3f", x)
+
+# PERMANOVA of Aitchison distance on log10 nominal dose (control coded one
+# decade below 0.1 %), within each ordination set; 1 df trend test.
+pm_meta <- meta %>% filter(!Treatment %in% c("Inoc", "Cellu"))
+log_dose <- c(`PS/TWAS` = -2, `0.1 %` = -1, `1.0 %` = 0, `10 %` = 1)
+pmv <- map_dfr(set_names(names(ord_sets)), function(pn) {
+  sub <- pm_meta %>% filter(SampleID %in% ord_sets[[pn]]) %>%
+    mutate(ld = unname(log_dose[as.character(dose)]))
+  set.seed(42)
+  a <- adonis2(dist(clr[sub$SampleID, ]) ~ ld, data = sub, permutations = 9999)
+  tibble(panel = pn, run = unique(sub$run), R2 = a$R2[1], p = a$`Pr(>F)`[1])
+})
+
+run_lab <- imap_chr(ord_run, ~ sprintf("%s\nPC 1 %.1f %%, PC 2 %.1f %%", .y,
+                                       .x$var[1], .x$var[2]))
+ord <- ord %>% mutate(run_f = factor(run_lab[panel], levels = unname(run_lab)))
+
+# label anchored to a free corner of each facet
+pmv_lab <- pmv %>%
+  mutate(lab = sprintf("PERMANOVA on log dose\nR² = %.2f, %s", R2, map_chr(p, fmt_p)),
+         run_f = factor(run_lab[panel], levels = unname(run_lab)),
+         corner = case_when(panel == "PE" ~ "tl", panel == "PHA" ~ "tr", TRUE ~ "br"),
+         x  = if_else(corner %in% c("tl", "bl"), -Inf, Inf),
+         y  = if_else(corner %in% c("tl", "tr"), Inf, -Inf),
+         hj = if_else(corner %in% c("tl", "bl"), -0.08, 1.08),
+         vj = if_else(corner %in% c("tl", "tr"), 1.25, -0.35))
+
+# ---- B: displacement of each dose from its control ------------------------------
+# Distance between group centroids in CLR space (a location effect), with each
+# reactor's own distance to the control centroid for the scatter.
+disp <- map_dfr(set_names(c("PE", "PHA")), function(r) {
+  s <- meta %>% filter(run == r, !Treatment %in% c("Inoc", "Cellu")) %>%
+    mutate(dose = droplevels(dose))
+  X   <- as.matrix(clr[s$SampleID, ])
+  cen <- rowsum(X, s$dose) / as.vector(table(s$dose))       # one centroid per dose
+  ctr <- cen["PS/TWAS", ]
+
+  tibble(run = r, SampleID = s$SampleID, dose = s$dose, treatment = s$treatment,
+         d_reactor = sqrt(rowSums(sweep(X, 2, ctr)^2))) %>%
+    left_join(
+      tibble(dose = factor(rownames(cen), levels = levels(s$dose)),
+             d_centroid = sqrt(rowSums(sweep(cen, 2, ctr)^2)),
+             spread = map_dbl(rownames(cen), function(g) {
+               Y <- X[s$dose == g, , drop = FALSE]
+               mean(sqrt(rowSums(sweep(Y, 2, colMeans(Y))^2)))
+             })),
+      by = "dose")
+}) %>% mutate(dose = factor(as.character(dose), levels = dose_lv))
+
+# ---- B, inference: pairwise permutation test per dose, and the log-dose trend ---
+# Null: the permutation distribution of the centroid displacement itself. Labels
+# are permuted within a campaign, the displacement of the "dose" group from the
+# "control" group is recomputed, and its F is judged against the within-group
+# scatter pooled over the campaign's groups. The collapsed 10 % PHA reactors do
+# not behave as replicates of one community, so for PHA the null for the two
+# lower doses, and the grey band for every dose, come from the eight
+# non-collapsed reactors; the 10 % PHA contrast is judged against all eleven.
+set.seed(20260915)
+disp_test <- map_dfr(set_names(c("PE", "PHA")), function(r) {
+  s <- meta %>% filter(run == r, !Treatment %in% c("Inoc", "Cellu")) %>%
+    mutate(dose = droplevels(dose))
+  X   <- as.matrix(clr[s$SampleID, ]); lab <- s$dose
+  cen_of <- function(l) rowsum(X, l) / as.vector(table(l))
+  stat <- function(l, d) {
+    C <- cen_of(l); nc <- sum(l == "PS/TWAS"); nd <- sum(l == d)
+    ssw <- sum(rowSums((X - C[as.character(l), ])^2))
+    disp2 <- sum((C["PS/TWAS", ] - C[d, ])^2)
+    c(disp = sqrt(disp2), F = (nc * nd / (nc + nd)) * disp2 / (ssw / (length(l) - nlevels(l))))
+  }
+  collapsed <- if (r == "PHA") "10 %" else character(0)
+  keepn <- !(lab %in% collapsed); Xn <- X[keepn, ]; labn <- droplevels(lab[keepn])
+  stat_on <- function(XX, l, d) {
+    C <- rowsum(XX, l) / as.vector(table(l)); nc <- sum(l == "PS/TWAS"); nd <- sum(l == d)
+    ssw <- sum(rowSums((XX - C[as.character(l), ])^2)); disp2 <- sum((C["PS/TWAS", ] - C[d, ])^2)
+    c(disp = sqrt(disp2), F = (nc * nd / (nc + nd)) * disp2 / (ssw / (length(l) - nlevels(l))))
+  }
+  perms_n <- replicate(4999, sample(labn), simplify = FALSE)
+  band_null <- sapply(perms_n, function(l) stat_on(Xn, l, setdiff(levels(labn), "PS/TWAS")[1])[["disp"]])
+  map_dfr(setdiff(levels(lab), "PS/TWAS"), function(d) {
+    if (d %in% collapsed) { obs <- stat_on(X, lab, d); nul <- sapply(replicate(4999, sample(lab), simplify = FALSE), function(l) stat_on(X, l, d)[["F"]]) }
+    else                  { obs <- stat_on(Xn, labn, d); nul <- sapply(perms_n, function(l) stat_on(Xn, l, d)[["F"]]) }
+    tibble(run = r, dose = d, d_centroid = obs[["disp"]], F = obs[["F"]],
+           band_lo = unname(quantile(band_null, 0.025)), band_hi = unname(quantile(band_null, 0.975)),
+           p = (sum(nul >= obs[["F"]]) + 1) / (length(nul) + 1))
+  })
+}) %>% mutate(dose = factor(dose, levels = dose_lv),
+              plab = if_else(p < 0.001, "p < 0.001", sprintf("p = %.2f", p)))
+
+# The log-dose trend printed on panel B is the panel C PERMANOVA (same reactors,
+# same coding). The fit without 10 % and PERMDISP are reported alongside.
+disp_trend <- map_dfr(set_names(c("PE", "PHA")), function(r) {
+  s <- meta %>% filter(run == r, !Treatment %in% c("Inoc", "Cellu")) %>%
+    mutate(dose = droplevels(dose))
+  X  <- as.matrix(clr[s$SampleID, ])
+  ld <- c(`PS/TWAS` = -2, `0.1 %` = -1, `1.0 %` = 0, `10 %` = 1)[as.character(s$dose)]
+  a  <- pmv %>% filter(panel == r) %>% transmute(R2, `Pr(>F)` = p)
+  k  <- s$dose != "10 %"
+  a2 <- adonis2(dist(X[k, ]) ~ ld[k], permutations = 9999)
+  bd <- permutest(betadisper(dist(X), s$dose), permutations = 999)$tab$`Pr(>F)`[1]
+  pf <- function(p) if (p < 0.001) "p < 0.001" else sprintf("p = %.3f", p)
+  tibble(run = r, R2 = a$R2[1], p = a$`Pr(>F)`[1], R2_no10 = a2$R2[1], p_no10 = a2$`Pr(>F)`[1], permdisp_p = bd,
+         lab = sprintf("log-dose trend %s", pf(a$`Pr(>F)`[1])))
+})
+disp_test %>% select(run, dose, d_centroid, band_lo, band_hi, F, p)
+disp_trend %>% select(run, R2, p, R2_no10, p_no10, permdisp_p)
+
+# ---- A: within-sample diversity (rarefied Shannon index) -------------------------
+alpha <- alp %>%
+  filter(Experiment %in% c("PE", "PHA"), !Treatment %in% c("Inoc", "Cellu")) %>%
+  mutate(run  = Experiment,
+         dose = factor(case_when(Treatment == "PSTWAS" ~ "PS/TWAS",
+                                 str_detect(Treatment, "0\\.1$") ~ "0.1 %",
+                                 str_detect(Treatment, "1\\.0$") ~ "1.0 %",
+                                 str_detect(Treatment, "10$")     ~ "10 %"), levels = dose_lv),
+         treatment = factor(if_else(Treatment == "PSTWAS", "PS/TWAS",
+                                    paste0("PS/TWAS_", Treatment)),
+                            levels = names(pal_treatment))) %>%
+  select(run, dose, treatment, value = Shannon)
+
+alpha_anova <- map_dfr(set_names(c("PE", "PHA")), function(r) {
+  a <- anova(lm(value ~ dose, data = alpha %>% filter(run == r)))
+  tibble(run = r,
+         lab = sprintf("F(%d,%d) = %s\n%s", a$Df[1], a$Df[2],
+                       formatC(a$`F value`[1], format = "f",
+                               digits = if (a$`F value`[1] >= 100) 0 else 2,
+                               big.mark = ","),
+                       if (a$`Pr(>F)`[1] < 0.001) "p < 0.001"
+                       else sprintf("p = %.2f", a$`Pr(>F)`[1])))
+})
+```
+
+```{r fig3}
+FIG_W_R3 <- 17.0
+# --- C: PCA of CLR values -----------------------------------------------------
+pA3 <- ord %>%
+  ggplot(aes(Axis1, Axis2, fill = treatment, shape = run)) +
+  geom_hline(yintercept = 0, colour = "grey90", linewidth = 0.3) +
+  geom_vline(xintercept = 0, colour = "grey90", linewidth = 0.3) +
+  geom_point(size = 2.6, alpha = 0.8, stroke = 0) +
+  geom_text(data = pmv_lab, aes(x = x, y = y, label = lab, hjust = hj, vjust = vj),
+            inherit.aes = FALSE, size = 2.1, lineheight = 1.15, colour = col_muted) +
+  facet_wrap(~ run_f, nrow = 1, scales = "free") +
+  scale_x_continuous(expand = expansion(mult = 0.10)) +
+  scale_y_continuous(expand = expansion(mult = 0.10)) +
+  scale_fill_manual(values = pal_treatment, labels = lab_treatment, name = NULL,
+                    guide = guide_legend(ncol = 1, order = 1,
+                                         override.aes = list(size = 2.6, shape = 21,
+                                                             stroke = 0))) +
+  scale_shape_manual(values = c(PE = 21, PHA = 24), name = NULL,
+                     guide = guide_legend(order = 2,
+                                          override.aes = list(fill = "#4D4D4D", size = 2.6,
+                                                              stroke = 0))) +
+  labs(title = "Community structure",
+       subtitle = "PCA of centred log-ratios (Aitchison), fitted separately within each run",
+       x = "PC 1", y = "PC 2") +
+  base9
+
+# --- B: displacement of each dose from its control ----------------------------
+pB3 <- disp %>%
+  filter(dose != "PS/TWAS") %>%
+  ggplot(aes(dose, d_centroid, colour = treatment)) +
+  # grey band: central 95 % of the displacement under label permutation
+  geom_crossbar(data = disp_test, aes(x = dose, y = (band_lo + band_hi) / 2,
+                                      ymin = band_lo, ymax = band_hi),
+                inherit.aes = FALSE, width = 0.62, fill = "grey88", colour = NA, fatten = 0) +
+  geom_point(aes(y = d_reactor),
+             position = position_jitter(width = 0.13, height = 0, seed = 7),
+             size = 1.7, alpha = 0.45) +
+  geom_crossbar(aes(ymin = d_centroid, ymax = d_centroid), width = 0.5,
+                linewidth = 0.35, colour = "#1A1A1A", fatten = 1) +
+  geom_text(data = disp_test, aes(x = dose, y = Inf, label = plab), inherit.aes = FALSE,
+            vjust = 1.4, size = 2.0, colour = col_muted) +
+  geom_text(data = disp_trend, aes(x = 0.55, y = Inf, label = lab), inherit.aes = FALSE,
+            hjust = 0, vjust = 3.2, size = 1.9, lineheight = 1.1, colour = col_muted) +
+  facet_wrap(~ run, nrow = 1) +
+  scale_colour_manual(values = pal_treatment, guide = "none") +
+  scale_x_discrete(labels = c("0.1 %" = "0.1", "1.0 %" = "1.0", "10 %" = "10")) +
+  scale_y_continuous(limits = c(0, NA), expand = expansion(mult = c(0.02, 0.28))) +
+  labs(title = "Displacement from the control", x = "Polymer dose (%)",
+       y = "Aitchison distance from the control") +
+  base9
+
+# --- A: alpha diversity -------------------------------------------------------
+pC3 <- alpha %>%
+  ggplot(aes(dose, value, colour = treatment)) +
+  geom_point(position = position_jitter(width = 0.13, height = 0, seed = 7),
+             size = 1.9, alpha = 0.5) +
+  stat_summary(fun.data = mean_se, geom = "errorbar", width = 0.28,
+               linewidth = 0.35, colour = "#1A1A1A") +
+  stat_summary(fun = mean, geom = "crossbar", width = 0.5,
+               linewidth = 0.35, colour = "#1A1A1A", fatten = 1) +
+  geom_text(data = alpha_anova, aes(x = 0.5, y = Inf, label = lab), inherit.aes = FALSE,
+            hjust = 0, vjust = 1.25, size = 1.9, lineheight = 0.95, colour = col_muted) +
+  facet_wrap(~ run, nrow = 1) +
+  scale_colour_manual(values = pal_treatment, guide = "none") +
+  scale_x_discrete(labels = c("PS/TWAS" = "Ctrl", "0.1 %" = "0.1",
+                              "1.0 %" = "1.0", "10 %" = "10")) +
+  scale_y_continuous(expand = expansion(mult = c(0.08, 0.34))) +
+  labs(title = "Within-sample diversity", x = "Polymer dose (%)", y = "Shannon") +
+  base9
+
+# Layout: A and B on top, the ordination and the shared legend below
+R3 <- pC3 + pB3 + pA3 + guide_area() +
+  plot_layout(design = "AAAAABBBBB\nCCCCCCCCDD", heights = c(0.8, 1), guides = "collect") +
+  plot_annotation(
+    tag_levels = list(c("A", "B", "C", "")),
+    theme = theme(plot.tag = element_text(face = "bold", size = 11),
+                  plot.tag.location = "plot",
+                  plot.caption = element_text(hjust = 0, size = 7, colour = col_muted))) &
+  theme(legend.direction = "vertical", legend.text = element_text(size = 7.5),
+        legend.justification = c(0, 1), legend.box.just = "left",
+        legend.spacing.x = unit(2, "pt"), legend.box.spacing = unit(3, "pt"),
+        legend.margin = margin(0, 0, 0, 0), legend.key.size = unit(10, "pt"))
+
+ggsave("Figures/Figure3.png", R3,
+       width = FIG_W_R3, height = 15, units = "cm", dpi = 600)
+ggsave("Figures/Figure3.pdf", R3,
+       width = FIG_W_R3, height = 15, units = "cm", device = cairo_pdf)
+```
+
+```{r fig3-show, echo=FALSE, out.width="100%"}
+knitr::include_graphics("Figures/Figure3.png")
+```
+
+# Figure 6 – Full-scale digesters with and without recuperative thickening
+
+**A** fossil polymer composition of the digestate (Py-GC-MS), mean of the four
+samples per date; **B** sum of the seven fossil polymers per litre of digestate,
+with a linear model of RT state with sampling date as a block; **C** PCA of CLR
+values of all 136 weekly libraries (8 digesters x 17 weeks), with the
+between-digester PERMANOVA on recuperative-thickening (RT) volume; **D**
+pairwise Aitchison distances grouped by what separates the two samples.
+
+Data: `polymer_pyGCMS.csv`, `sample_metadata.csv`, `fullscale_clr.csv`,
+`fullscale_samples.csv`, `fullscale_RT_permanova.csv`.
+
+```{r fig6-data}
+# sampling dates of the full-scale digester samples (day of year 2026)
+sd_fs <- as(sample_data(ps), "data.frame")
+keep_fs <- sd_fs$Experiment == "Full-scale" & !is.na(sd_fs$RT)   # the feed sample has no RT state
+md_fs <- sd_fs[keep_fs, ]
+
+# --- C: ordination of every weekly 2026 library ---------------------------------
+all_fs   <- load_fullscale()   # defined in custom-functions/load_data.R (sourced in setup)
+pca_fs   <- prcomp(t(all_fs$clr), center = TRUE, scale. = FALSE)
+var_fs   <- round(100 * pca_fs$sdev^2 / sum(pca_fs$sdev^2), 1)
+ord_fs <- all_fs$meta %>%
+  mutate(Axis1 = pca_fs$x[SampleID, 1], Axis2 = pca_fs$x[SampleID, 2],
+         RT = factor(if_else(RT_vol > 0, "On", "Off"), levels = c("On", "Off")),
+         Digester = factor(Digester, levels = names(pal_digester))) %>%
+  arrange(Digester, week)
+stopifnot(nrow(ord_fs) == 136, !anyNA(ord_fs$Axis1))
+n_wk_fs   <- n_distinct(ord_fs$week)
+n_dig_all <- n_distinct(ord_fs$Digester)
+
+# --- D: pairwise distances, all 136 weekly libraries -----------------------------
+# Three classes of pair: the same digester in different weeks, and two digesters
+# in the same week with RT in different or in the same state. RT state is the
+# week's recorded RT volume (> 0 = on).
+dm_fs  <- as.matrix(dist(t(all_fs$clr)))
+ids_fs <- rownames(dm_fs)
+md_all <- all_fs$meta %>% mutate(RT = if_else(RT_vol > 0, "On", "Off")) %>%
+  column_to_rownames("SampleID")
+pair_fs <- expand.grid(i = ids_fs, j = ids_fs, stringsAsFactors = FALSE) %>%
+  filter(i < j) %>%
+  mutate(d    = dm_fs[cbind(i, j)],
+         di   = md_all[i, "Digester"], dj = md_all[j, "Digester"],
+         ri   = md_all[i, "RT"],       rj = md_all[j, "RT"],
+         wi   = md_all[i, "week"],     wj = md_all[j, "week"],
+         type = case_when(di == dj              ~ "Same digester,\ndifferent week",
+                          wi == wj & ri != rj   ~ "Different RT state,\nsame week",
+                          wi == wj              ~ "Same RT state,\nsame week",
+                          TRUE                  ~ NA_character_)) %>%
+  filter(!is.na(type)) %>%
+  mutate(type = factor(type, c("Same digester,\ndifferent week",
+                               "Different RT state,\nsame week",
+                               "Same RT state,\nsame week")))
+
+pair_sum <- pair_fs %>%
+  group_by(type) %>%
+  summarise(n = n(), mean = mean(d), sd = sd(d), .groups = "drop")
+pair_sum
+```
+
+```{r fig6}
+base8 <- theme_project(9) +
+  theme(plot.title = element_text(size = 9.5),
+        plot.margin = margin(l = 1, r = 2, t = 2, b = 2))
+
+# --- A: fossil polymer composition over time ------------------------------------
+# Mean of the four digestate samples per date, values below detection as zero,
+# stacked by polymer at the sampling days.
+comp_fs <- read_csv("data/polymer_pyGCMS.csv", show_col_types = FALSE) %>%
+  filter(set == "Full-scale", polymer %in% names(pal_fossil)) %>%
+  left_join(distinct(md_fs, week = calendar_week, day_of_year), by = "week") %>%
+  mutate(value_mg_g = replace_na(value_mg_g, 0)) %>%
+  group_by(day_of_year, polymer) %>%
+  summarise(mean_mg_g = mean(value_mg_g), .groups = "drop")
+stopifnot(!anyNA(comp_fs$day_of_year), n_distinct(comp_fs$day_of_year) == 4)
+
+# PE at the base, then the others from largest to smallest overall
+poly_order <- c("PE", comp_fs %>% filter(polymer != "PE") %>% group_by(polymer) %>%
+                  summarise(m = mean(mean_mg_g)) %>% arrange(desc(m)) %>% pull(polymer))
+comp_fs <- comp_fs %>% mutate(polymer = factor(polymer, levels = rev(poly_order)))
+fill_fossil <- setNames(unname(pal_fossil), poly_order)
+
+# direct labels inside each band at the right-hand edge
+doy   <- sort(unique(comp_fs$day_of_year))
+x_lab <- max(doy) - 1.5
+w     <- ((max(doy) - 6) - doy[3]) / (doy[4] - doy[3])
+comp_lab <- comp_fs %>%
+  filter(day_of_year %in% doy[3:4]) %>%
+  arrange(day_of_year, desc(polymer)) %>%
+  group_by(day_of_year) %>%
+  mutate(mid = cumsum(mean_mg_g) - mean_mg_g / 2) %>%
+  group_by(polymer) %>%
+  summarise(x = x_lab,
+            y = (1 - w) * mid[day_of_year == doy[3]] + w * mid[day_of_year == doy[4]],
+            .groups = "drop") %>%
+  mutate(txt = if_else(colSums(col2rgb(fill_fossil[as.character(polymer)])) / (3 * 255) < 0.5,
+                       "white", "#1A1A1A"))
+
+pA6 <- comp_fs %>%
+  ggplot(aes(day_of_year, mean_mg_g, fill = polymer)) +
+  geom_area(colour = "white", linewidth = 0.25) +
+  geom_text(data = comp_lab, aes(x = x, y = y, label = polymer, colour = I(txt)),
+            hjust = 1, size = 2.3, inherit.aes = FALSE) +
+  scale_fill_manual(values = fill_fossil, guide = "none") +
+  scale_x_continuous(breaks = doy, expand = c(0, 0)) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
+  labs(title = "Fossil polymer composition", x = "Day of year",
+       y = expression("mg g"^-1*" dry solids")) +
+  base8 + theme(panel.grid.minor = element_blank())
+
+# --- C: all 136 weekly libraries; one path per digester through its 17 weeks ------
+RT_LAB_X <- -4; RT_LAB_Y <- -14.5     # position of the PERMANOVA label, PC units
+pB6 <- ord_fs %>%
+  ggplot(aes(Axis1, Axis2, colour = Digester)) +
+  geom_hline(yintercept = 0, colour = "grey90", linewidth = 0.3) +
+  geom_vline(xintercept = 0, colour = "grey90", linewidth = 0.3) +
+  geom_path(aes(group = Digester), linewidth = 0.35, alpha = 0.45,
+            show.legend = FALSE,
+            arrow = arrow(length = unit(4, "pt"), type = "closed")) +
+  geom_point(aes(shape = RT), size = 1.7, stroke = 0.6, alpha = 0.9) +
+  # between-digester test: one centroid per digester against mean RT volume,
+  # all 8! assignments of RT volume to digesters
+  annotate("text", x = RT_LAB_X, y = RT_LAB_Y, hjust = 0.5, vjust = 0.5, lineheight = 1.15,
+           label = with(subset(read.csv("data/fullscale_RT_permanova.csv"),
+                               grepl("^between digesters", test)),
+                        sprintf("PERMANOVA on RT volume\nR² = %.2f, p = %.3f", R2, p)),
+           size = 2.4, colour = "grey25") +
+  annotate("text", x = -Inf, y = -Inf, hjust = -0.05, vjust = -0.8,
+           label = sprintf("Aitchison distance, %d digesters x %d weeks", n_dig_all, n_wk_fs),
+           size = 2.1, colour = col_muted) +
+  scale_colour_manual(values = pal_digester, name = NULL,
+                      guide = guide_legend(order = 2)) +
+  scale_shape_manual(values = c(On = 16, Off = 1), name = "Recuperative\nthickening",
+                     guide = guide_legend(order = 1)) +
+  labs(title = "Community structure",
+       x = sprintf("PC 1 (%.1f %%)", var_fs[1]),
+       y = sprintf("PC 2 (%.1f %%)", var_fs[2])) +
+  base8
+
+# --- D: pairwise distances by pair type -------------------------------------------
+pC6 <- pair_fs %>%
+  ggplot(aes(type, d)) +
+  geom_point(position = position_jitter(width = 0.22, height = 0, seed = 4),
+             size = 0.6, alpha = 0.18, colour = col_muted) +
+  stat_summary(fun.data = mean_se, geom = "errorbar", width = 0.26,
+               linewidth = 0.35, colour = "#1A1A1A") +
+  stat_summary(fun = mean, geom = "crossbar", width = 0.5,
+               linewidth = 0.35, colour = "#1A1A1A", fatten = 1) +
+  geom_text(data = pair_sum, aes(x = type, y = Inf, label = paste0("n = ", n, " pairs")),
+            inherit.aes = FALSE, vjust = 1.5, size = 2.1, colour = col_muted) +
+  labs(title = "Pairwise distance by pair type", x = NULL,
+       y = "Aitchison distance") +
+  scale_y_continuous(expand = expansion(mult = c(0.05, 0.16))) +
+  base8 + theme(axis.text.x = element_text(size = 7.5, lineheight = 0.95))
+
+# --- B: fossil polymer load over time ----------------------------------------------
+# Two RT-on and two RT-off digestate samples per date; in weeks 17 and 21 D6 was
+# the only digester with RT off, so both RT-off points there are D6.
+poly_fs <- read_csv("data/polymer_pyGCMS.csv", show_col_types = FALSE) %>%
+  filter(set == "Full-scale", polymer == "Fossil total") %>%
+  left_join(distinct(md_fs, week = calendar_week, day_of_year), by = "week")
+stopifnot(!anyNA(poly_fs$day_of_year))
+# per litre of digestate (RT thickens the digester, so this is the polymer
+# content of the vessel); linear model with sampling date as a block
+poly_p  <- broom::tidy(lm(value_mg_L ~ RT + factor(day_of_year), data = poly_fs)) %>%
+  filter(term == "RTOn") %>% pull(p.value)
+
+# right-hand "Mean" column: mean +/- SE of all RT-on and all RT-off samples,
+# treating samples as independent (descriptive)
+x_lev   <- c(as.character(sort(unique(poly_fs$day_of_year))), "Mean")
+poly_mn <- poly_fs %>% group_by(RT) %>%
+  summarise(m = mean(value_mg_L), se = sd(value_mg_L) / sqrt(n()), .groups = "drop") %>%
+  mutate(x = factor("Mean", levels = x_lev))
+
+pD6 <- poly_fs %>%
+  mutate(x = factor(as.character(day_of_year), levels = x_lev)) %>%
+  ggplot(aes(x, value_mg_L, shape = RT, group = RT, colour = Digester)) +
+  geom_vline(xintercept = length(x_lev) - 0.5, colour = col_grid, linewidth = 0.4) +
+  geom_point(size = 2.4, stroke = 0.8, position = position_dodge(width = 0.4)) +
+  geom_errorbar(data = poly_mn, aes(x = x, ymin = m - se, ymax = m + se, group = RT),
+                inherit.aes = FALSE, width = 0.18, linewidth = 0.35, colour = "#1A1A1A",
+                position = position_dodge(width = 0.4)) +
+  geom_point(data = poly_mn, aes(x = x, y = m, shape = RT, group = RT), inherit.aes = FALSE,
+             size = 2.4, stroke = 0.8, colour = "#1A1A1A", fill = "white",
+             position = position_dodge(width = 0.4)) +
+  scale_x_discrete(drop = FALSE) +
+  scale_colour_manual(values = pal_digester, na.value = "grey60", guide = "none") +
+  annotate("text", x = Inf, y = -Inf, hjust = 1.05, vjust = -0.5,
+           label = sprintf("RT: p = %.2f", poly_p), size = 2.1, colour = col_muted) +
+  scale_shape_manual(values = c(On = 16, Off = 1), guide = "none") +
+  scale_y_continuous(limits = c(0, NA), expand = expansion(mult = c(0, 0.08))) +
+  labs(title = "Fossil polymer in digestate", x = "Day of year",
+       y = expression("mg L"^-1*" digestate")) +
+  base8 + theme(panel.grid.minor = element_blank())
+
+# polymer exposure on top (composition, then load), community below
+R6 <- pA6 + pD6 + pB6 + pC6 + guide_area() +
+  plot_layout(design = "AAABBE\nCCCDDD", heights = c(1, 0.95), guides = "collect") +
+  plot_annotation(
+    tag_levels = list(c("A", "B", "C", "D", "")),
+    theme = theme(plot.tag = element_text(face = "bold", size = 11),
+                  plot.tag.location = "plot")) &
+  theme(legend.direction = "vertical", legend.text = element_text(size = 7.5),
+        legend.title = element_text(size = 7.5),
+        legend.justification = c(0, 1), legend.box.just = "left",
+        legend.spacing.x = unit(2, "pt"), legend.box.spacing = unit(3, "pt"),
+        legend.margin = margin(0, 0, 0, 0), legend.key.size = unit(10, "pt"))
+
+ggsave("Figures/Figure6.png", R6,
+       width = FIG_W, height = 15, units = "cm", dpi = 600)
+ggsave("Figures/Figure6.pdf", R6,
+       width = FIG_W, height = 15, units = "cm", device = cairo_pdf)
+```
+
+```{r fig6-show, echo=FALSE, out.width="100%"}
+knitr::include_graphics("Figures/Figure6.png")
+```
+
+# Session information
+
+```{r session}
+sessionInfo()
+```
