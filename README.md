@@ -16,7 +16,7 @@ The notebooks start from processed data: OTU counts, assay tables and fitted
 model outputs. They do not repeat read processing, tree inference or the fitting
 of the phylofactor, ANCOM-BC2 and power-simulation models; they reproduce the
 figures and the statistical tests drawn on them. Raw sequence reads are
-available from *[archive and accession to be added]*.
+available from NCBI SRA accession PRJNA1574604.
 
 ## Contents
 
